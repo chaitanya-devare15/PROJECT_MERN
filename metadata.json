@@ -1,0 +1,6 @@
+{
+  "name": "ReLoop",
+  "description": "Peer-to-peer campus exchange and reuse marketplace for verified students at NIT Trichy.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
