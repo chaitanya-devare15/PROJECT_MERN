@@ -209,6 +209,9 @@ export function createApp(config: AppConfig): AppInstance {
   );
   app.use('/api/v1/admin', createAdminRouter(adminController, requireAdmin));
 
+  // Keep API 404s as JSON even when SPA static fallback is active
+  app.use('/api', notFoundMiddleware);
+
   // Optional static serving of built Vite SPA in production
   if (config.serveStatic) {
     const distDir = path.resolve(process.cwd(), 'dist');

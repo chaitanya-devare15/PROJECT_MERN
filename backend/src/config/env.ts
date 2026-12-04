@@ -59,7 +59,10 @@ export function loadEnv(overrides: Partial<NodeJS.ProcessEnv> = {}): AppConfig {
         ? env.SEED_DEMO_DATA === 'true'
         : nodeEnv !== 'production',
     demoPassword: env.DEMO_PASSWORD || 'ReLoopDemo#2026',
-    serveStatic: env.SERVE_STATIC === 'true',
+    serveStatic:
+      env.SERVE_STATIC !== undefined
+        ? env.SERVE_STATIC === 'true'
+        : nodeEnv === 'production',
   };
 }
 
