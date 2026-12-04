@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { ApiError, apiClient } from '../api/client';
 import { HANDOVER_SPOTS } from '../data/initialData';
 import {
   AccountProfile,
@@ -13,7 +14,7 @@ interface PostListingViewProps {
   categories: CategoryItem[];
   preModerationEnabled: boolean;
   editingListing?: Listing | null;
-  onPublish: (listing: Listing, asDraft: boolean) => void;
+  onPublish: (listing: Listing, asDraft: boolean) => Promise<void> | void;
   onCancel: () => void;
   onOpenProfile: () => void;
 }
@@ -74,6 +75,8 @@ export const PostListingView: React.FC<PostListingViewProps> = ({
   const [imageUrl, setImageUrl] = useState(
     editingListing?.imageUrl || PHOTO_PRESETS[0].url
   );
+  const [isUploading, setIsUploading] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [donationPriceNotice, setDonationPriceNotice] = useState(false);
 
@@ -133,7 +136,7 @@ export const PostListingView: React.FC<PostListingViewProps> = ({
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
@@ -145,18 +148,25 @@ export const PostListingView: React.FC<PostListingViewProps> = ({
       setErrorMsg('Please pick an image smaller than 3 MB.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImageUrl(reader.result);
-        setErrorMsg('');
-      }
-    };
-    reader.readAsDataURL(file);
+    setIsUploading(true);
+    setErrorMsg('');
+    try {
+      const uploaded = await apiClient.uploads.image(file);
+      setImageUrl(uploaded.url);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Image upload failed. Please try again.'
+      );
+    } finally {
+      setIsUploading(false);
+    }
   };
 
-  const buildAndSubmit = (asDraft: boolean) => {
+  const buildAndSubmit = async (asDraft: boolean) => {
     if (!canPost && currentUser.role !== 'admin') return;
+    if (isUploading || isSubmitting) return;
     if (!title.trim()) {
       setErrorMsg('Please enter an item title.');
       return;
@@ -199,6 +209,7 @@ export const PostListingView: React.FC<PostListingViewProps> = ({
       category,
       postedAgo: editingListing ? editingListing.postedAgo : 'Just now',
       createdAt: editingListing ? editingListing.createdAt : Date.now(),
+      updatedAt: editingListing?.updatedAt,
       type,
       status: targetStatus,
       priceInr: parsedPrice,
@@ -220,7 +231,17 @@ export const PostListingView: React.FC<PostListingViewProps> = ({
       handoverGuidance: `Inspect item condition before confirming. Suggested spot: ${handoverSpot}.`,
     };
 
-    onPublish(payload, asDraft);
+    setIsSubmitting(true);
+    setErrorMsg('');
+    try {
+      await onPublish(payload, asDraft);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to save listing. Please retry.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -304,7 +325,7 @@ export const PostListingView: React.FC<PostListingViewProps> = ({
             </span>
             <label className="cursor-pointer inline-flex items-center gap-1 px-3 py-1.5 rounded border-[1.5px] border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low">
               <span className="material-symbols-outlined text-[16px]">upload</span>
-              <span>Upload photo</span>
+              <span>{isUploading ? 'Uploading...' : 'Upload photo'}</span>
               <input
                 type="file"
                 accept="image/jpeg,image/png,image/webp"

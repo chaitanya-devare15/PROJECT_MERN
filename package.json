@@ -8,7 +8,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "backend:dev": "tsx watch backend/src/server.ts",
+    "backend:start": "tsx backend/src/server.ts",
+    "backend:lint": "tsc -p backend/tsconfig.json --noEmit",
+    "backend:test": "tsx --test backend/tests/unit/security-and-validation.test.ts backend/tests/integration/auth-and-rbac.test.ts backend/tests/integration/marketplace-and-transactions.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

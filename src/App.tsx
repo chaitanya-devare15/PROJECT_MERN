@@ -1,24 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ApiError, apiClient, getStoredToken, setStoredToken } from './api/client';
 import { ActivityView } from './components/ActivityView';
 import { AdminDashboardView } from './components/AdminDashboardView';
 import { ExploreView } from './components/ExploreView';
 import { ListingDetailsView } from './components/ListingDetailsView';
 import { PostListingView } from './components/PostListingView';
 import { ProfileView } from './components/ProfileView';
-import {
-  INITIAL_ACCOUNTS,
-  INITIAL_AUDIT_LOGS,
-  INITIAL_CATEGORIES,
-  INITIAL_COMPLETIONS,
-  INITIAL_LISTINGS,
-  INITIAL_NOTIFICATIONS,
-  INITIAL_REPORTS,
-  INITIAL_REQUESTS,
-} from './data/initialData';
+import { INITIAL_ACCOUNTS } from './data/initialData';
 import {
   AccountProfile,
   AuditLogEntry,
   CategoryItem,
+  CollegeItem,
   CompletionRecord,
   InAppNotification,
   InteractionRequest,
@@ -28,166 +21,203 @@ import {
   TabRoute,
 } from './types/reloop';
 
-const STORAGE_KEYS = {
-  ACCOUNTS: 'reloop_accounts_v2',
-  CURRENT_USER_ID: 'reloop_current_user_v2',
-  CATEGORIES: 'reloop_categories_v2',
-  LISTINGS: 'reloop_listings_v2',
-  SAVED: 'reloop_saved_v2',
-  REQUESTS: 'reloop_requests_v2',
-  COMPLETIONS: 'reloop_completions_v2',
-  NOTIFICATIONS: 'reloop_notifications_v2',
-  REPORTS: 'reloop_reports_v2',
-  AUDIT_LOGS: 'reloop_audit_v2',
-  PRE_MOD: 'reloop_premod_v2',
-  THEME: 'reloop_theme_v2',
-};
+const THEME_KEY = 'reloop_theme_v2';
+const GUEST_MODE_KEY = 'reloop_guest_mode_v1';
 
-function readStorage<T>(key: string, fallback: T): T {
+function readTheme(): boolean {
   try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    return localStorage.getItem(THEME_KEY) === 'true';
   } catch {
-    return fallback;
+    return false;
   }
 }
 
-function nowTimestampLabel(): string {
-  const d = new Date();
-  return `${d.toISOString().slice(0, 10)} ${d.toTimeString().slice(0, 5)} IST`;
+function mergeAccountLists(
+  existing: AccountProfile[],
+  incoming: AccountProfile[]
+): AccountProfile[] {
+  const map = new Map<string, AccountProfile>();
+  for (const acc of existing) map.set(acc.id, acc);
+  for (const acc of incoming) {
+    const prev = map.get(acc.id);
+    map.set(acc.id, prev ? { ...prev, ...acc } : acc);
+  }
+  return Array.from(map.values());
 }
 
 export default function App() {
-  const [accounts, setAccounts] = useState<AccountProfile[]>(() =>
-    readStorage<AccountProfile[]>(STORAGE_KEYS.ACCOUNTS, INITIAL_ACCOUNTS)
-  );
-  const [currentUserId, setCurrentUserId] = useState<string | null>(() =>
-    readStorage<string | null>(STORAGE_KEYS.CURRENT_USER_ID, 'user-aarav')
-  );
-  const [categories, setCategories] = useState<CategoryItem[]>(() =>
-    readStorage<CategoryItem[]>(STORAGE_KEYS.CATEGORIES, INITIAL_CATEGORIES)
-  );
-  const [listings, setListings] = useState<Listing[]>(() =>
-    readStorage<Listing[]>(STORAGE_KEYS.LISTINGS, INITIAL_LISTINGS)
-  );
-  const [savedByUser, setSavedByUser] = useState<Record<string, string[]>>(() =>
-    readStorage<Record<string, string[]>>(STORAGE_KEYS.SAVED, {
-      'user-aarav': ['rl-4089'],
-    })
-  );
-  const [requests, setRequests] = useState<InteractionRequest[]>(() =>
-    readStorage<InteractionRequest[]>(STORAGE_KEYS.REQUESTS, INITIAL_REQUESTS)
-  );
-  const [completions, setCompletions] = useState<CompletionRecord[]>(() =>
-    readStorage<CompletionRecord[]>(STORAGE_KEYS.COMPLETIONS, INITIAL_COMPLETIONS)
-  );
-  const [notifications, setNotifications] = useState<InAppNotification[]>(() =>
-    readStorage<InAppNotification[]>(
-      STORAGE_KEYS.NOTIFICATIONS,
-      INITIAL_NOTIFICATIONS
-    )
-  );
-  const [reports, setReports] = useState<ModerationReport[]>(() =>
-    readStorage<ModerationReport[]>(STORAGE_KEYS.REPORTS, INITIAL_REPORTS)
-  );
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() =>
-    readStorage<AuditLogEntry[]>(STORAGE_KEYS.AUDIT_LOGS, INITIAL_AUDIT_LOGS)
-  );
-  const [preModerationEnabled, setPreModerationEnabled] = useState<boolean>(() =>
-    readStorage<boolean>(STORAGE_KEYS.PRE_MOD, false)
-  );
-  const [isDark, setIsDark] = useState<boolean>(() =>
-    readStorage<boolean>(STORAGE_KEYS.THEME, false)
-  );
+  const [currentUser, setCurrentUser] = useState<AccountProfile | null>(null);
+  const [accounts, setAccounts] = useState<AccountProfile[]>(INITIAL_ACCOUNTS);
+  const [colleges, setColleges] = useState<CollegeItem[]>([]);
+  const [categories, setCategories] = useState<CategoryItem[]>([]);
+  const [listings, setListings] = useState<Listing[]>([]);
+  const [savedIds, setSavedIds] = useState<string[]>([]);
+  const [requests, setRequests] = useState<InteractionRequest[]>([]);
+  const [completions, setCompletions] = useState<CompletionRecord[]>([]);
+  const [notifications, setNotifications] = useState<InAppNotification[]>([]);
+  const [reports, setReports] = useState<ModerationReport[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [preModerationEnabled, setPreModerationEnabled] = useState<boolean>(false);
 
+  const [isDark, setIsDark] = useState<boolean>(() => readTheme());
   const [activeTab, setActiveTab] = useState<TabRoute>('explore');
   const [selectedListingId, setSelectedListingId] = useState<string | null>(null);
   const [editingListing, setEditingListing] = useState<Listing | null>(null);
+  const [verificationHint, setVerificationHint] = useState<string | undefined>(undefined);
+  const [apiBanner, setApiBanner] = useState<string>('');
+  const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  // Sync state to localStorage
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.ACCOUNTS, JSON.stringify(accounts));
-      localStorage.setItem(STORAGE_KEYS.CURRENT_USER_ID, JSON.stringify(currentUserId));
-      localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(categories));
-      localStorage.setItem(STORAGE_KEYS.LISTINGS, JSON.stringify(listings));
-      localStorage.setItem(STORAGE_KEYS.SAVED, JSON.stringify(savedByUser));
-      localStorage.setItem(STORAGE_KEYS.REQUESTS, JSON.stringify(requests));
-      localStorage.setItem(STORAGE_KEYS.COMPLETIONS, JSON.stringify(completions));
-      localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(notifications));
-      localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
-      localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(auditLogs));
-      localStorage.setItem(STORAGE_KEYS.PRE_MOD, JSON.stringify(preModerationEnabled));
-      localStorage.setItem(STORAGE_KEYS.THEME, JSON.stringify(isDark));
+      localStorage.setItem(THEME_KEY, String(isDark));
     } catch {
       // Ignore storage quota errors
     }
-  }, [
-    accounts,
-    currentUserId,
-    categories,
-    listings,
-    savedByUser,
-    requests,
-    completions,
-    notifications,
-    reports,
-    auditLogs,
-    preModerationEnabled,
-    isDark,
-  ]);
-
-  useEffect(() => {
     const root = document.documentElement;
     if (isDark) root.classList.add('dark');
     else root.classList.remove('dark');
   }, [isDark]);
 
-  const currentUser = useMemo(
-    () => accounts.find((a) => a.id === currentUserId) ?? null,
-    [accounts, currentUserId]
-  );
+  const hydrateData = useCallback(async (userOverride?: AccountProfile | null) => {
+    setApiBanner('');
+    try {
+      const [colRes, catRes] = await Promise.all([
+        apiClient.colleges.list(),
+        apiClient.categories.list(true),
+      ]);
+      setColleges(colRes.colleges);
+      setCategories(catRes.categories);
 
-  const currentSavedIds = useMemo(
-    () => (currentUser ? savedByUser[currentUser.id] || [] : []),
-    [savedByUser, currentUser]
-  );
+      let activeUser: AccountProfile | null =
+        userOverride !== undefined ? userOverride : null;
+
+      if (userOverride === undefined) {
+        const existingToken = getStoredToken();
+        if (existingToken) {
+          try {
+            const meRes = await apiClient.users.me();
+            activeUser = meRes.user;
+          } catch {
+            setStoredToken(null);
+            activeUser = null;
+          }
+        } else if (
+          import.meta.env.DEV &&
+          localStorage.getItem(GUEST_MODE_KEY) !== 'true'
+        ) {
+          try {
+            const demoRes = await apiClient.auth.demoSwitch('user-aarav');
+            if (demoRes.token && demoRes.user) {
+              setStoredToken(demoRes.token);
+              activeUser = demoRes.user;
+            }
+          } catch {
+            // Stay guest if demo-switch unavailable
+          }
+        }
+      }
+
+      setCurrentUser(activeUser);
+
+      // Load public campus feed
+      const feedRes = await apiClient.listings.list({ availability: 'all' });
+      setPreModerationEnabled(feedRes.policy.preModerationEnabled);
+
+      const embeddedOwners: AccountProfile[] = feedRes.listings
+        .map((l) => l.owner)
+        .filter((o): o is AccountProfile => Boolean(o));
+
+      let mergedListings = feedRes.listings;
+
+      if (activeUser) {
+        const [mineRes, savedRes, reqRes, notifRes, myReportsRes] =
+          await Promise.all([
+            apiClient.listings.list({ mine: true }),
+            apiClient.saved.list(),
+            apiClient.requests.list(),
+            apiClient.notifications.list(),
+            apiClient.reports.listMine(),
+          ]);
+
+        // Merge user's own Draft/Pending/Rejected listings with public campus listings
+        const listingMap = new Map<string, Listing>();
+        for (const item of feedRes.listings) listingMap.set(item.id, item);
+        for (const item of mineRes.listings) listingMap.set(item.id, item);
+        mergedListings = Array.from(listingMap.values()).sort(
+          (a, b) => b.createdAt - a.createdAt
+        );
+
+        setSavedIds(savedRes.savedIds);
+        setRequests(reqRes.requests);
+        setNotifications(notifRes.notifications);
+        setReports(myReportsRes.reports);
+
+        const peerOwners: AccountProfile[] = reqRes.requests
+          .map((r) => r.peer)
+          .filter((p): p is AccountProfile => Boolean(p));
+
+        if (activeUser.role === 'admin') {
+          const [
+            adminOverview,
+            adminListingsRes,
+            adminReportsRes,
+            adminUsersRes,
+            adminAuditRes,
+          ] = await Promise.all([
+            apiClient.admin.overview(),
+            apiClient.admin.listings(),
+            apiClient.admin.reports(),
+            apiClient.admin.users(false),
+            apiClient.admin.auditLogs(),
+          ]);
+          setPreModerationEnabled(adminOverview.preModerationEnabled);
+          setCompletions(adminOverview.completions);
+          mergedListings = adminListingsRes.listings;
+          setReports(adminReportsRes.reports);
+          setAuditLogs(adminAuditRes.auditLogs);
+          setAccounts((prev) =>
+            mergeAccountLists(prev, [
+              activeUser!,
+              ...embeddedOwners,
+              ...peerOwners,
+              ...adminUsersRes.users,
+            ])
+          );
+        } else {
+          setAccounts((prev) =>
+            mergeAccountLists(prev, [activeUser!, ...embeddedOwners, ...peerOwners])
+          );
+        }
+      } else {
+        setSavedIds([]);
+        setRequests([]);
+        setNotifications([]);
+        setReports([]);
+        setCompletions([]);
+        setAuditLogs([]);
+        setAccounts((prev) => mergeAccountLists(prev, embeddedOwners));
+      }
+
+      setListings(mergedListings);
+    } catch (err) {
+      setApiBanner(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to reach ReLoop backend API (expected on port 4000).'
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void hydrateData();
+  }, [hydrateData]);
 
   const selectedListing = useMemo(
     () => listings.find((item) => item.id === selectedListingId) ?? null,
     [listings, selectedListingId]
   );
-
-  const pushNotification = (
-    userId: string,
-    title: string,
-    body: string,
-    listingId?: string
-  ) => {
-    setNotifications((prev) => [
-      {
-        id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        userId,
-        title,
-        body,
-        listingId,
-        createdAt: 'Just now',
-        read: false,
-      },
-      ...prev,
-    ]);
-  };
-
-  const appendAuditLog = (entry: Omit<AuditLogEntry, 'id' | 'timestamp'>) => {
-    setAuditLogs((prev) => [
-      {
-        ...entry,
-        id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        timestamp: nowTimestampLabel(),
-      },
-      ...prev,
-    ]);
-  };
 
   const handleNavigateTab = (tab: TabRoute) => {
     setSelectedListingId(null);
@@ -201,21 +231,23 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
-  const handleToggleSave = (listingId: string) => {
+  const handleToggleSave = async (listingId: string) => {
     if (!currentUser) {
       handleNavigateTab('profile');
       return;
     }
-    setSavedByUser((prev) => {
-      const existing = prev[currentUser.id] || [];
-      const next = existing.includes(listingId)
-        ? existing.filter((id) => id !== listingId)
-        : [...existing, listingId];
-      return { ...prev, [currentUser.id]: next };
-    });
+    try {
+      const isSaved = savedIds.includes(listingId);
+      const res = isSaved
+        ? await apiClient.saved.unsave(listingId)
+        : await apiClient.saved.save(listingId);
+      setSavedIds(res.savedIds);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to update saved item.');
+    }
   };
 
-  const handleSubmitRequest = ({
+  const handleSubmitRequest = async ({
     listing,
     offeredItem,
     message,
@@ -228,232 +260,83 @@ export default function App() {
     proposedTime: string;
     handoverSpot: string;
   }) => {
-    if (!currentUser || currentUser.verificationStatus !== 'Verified') return;
-    if (listing.status !== 'Active' || listing.ownerId === currentUser.id) return;
+    try {
+      await apiClient.requests.submit(listing.id, {
+        offeredItem,
+        message,
+        proposedTime,
+        handoverSpot,
+      });
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to submit request.');
+    }
+  };
 
-    // Prevent duplicate active requests (FR-BUY-02, FR-EXCH-02, FR-DON-02)
-    const duplicate = requests.find(
-      (r) =>
-        r.listingId === listing.id &&
-        r.proposerId === currentUser.id &&
-        (r.status === 'Requested' || r.status === 'Accepted')
-    );
-    if (duplicate) return;
+  const handleAcceptRequest = async (requestId: string) => {
+    try {
+      await apiClient.requests.accept(requestId);
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to accept request.');
+    }
+  };
 
-    const newReq: InteractionRequest = {
-      id: `req-${Date.now()}`,
-      listingId: listing.id,
-      listingCode: listing.code,
-      listingTitle: listing.title,
-      listingType: listing.type,
-      listingImage: listing.imageUrl,
-      ownerId: listing.ownerId,
-      proposerId: currentUser.id,
-      offeredItem,
-      message,
-      proposedTime,
-      handoverSpot,
-      status: 'Requested',
-      ownerConfirmed: false,
-      proposerConfirmed: false,
-      createdAt: 'Just now',
+  const handleRejectRequest = async (requestId: string) => {
+    try {
+      await apiClient.requests.reject(requestId);
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to reject request.');
+    }
+  };
+
+  const handleCancelRequest = async (requestId: string) => {
+    try {
+      await apiClient.requests.cancel(requestId);
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to cancel request.');
+    }
+  };
+
+  const handleConfirmHandover = async (requestId: string) => {
+    try {
+      await apiClient.requests.confirm(requestId);
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(
+        err instanceof Error ? err.message : 'Failed to confirm handover.'
+      );
+    }
+  };
+
+  const handlePublishListing = async (listing: Listing, asDraft: boolean) => {
+    const isEdit = Boolean(editingListing);
+    const body = {
+      title: listing.title,
+      category: listing.category,
+      type: listing.type,
+      condition: listing.condition,
+      ...(listing.type === 'Sale' ? { priceInr: listing.priceInr } : {}),
+      exchangeFor: listing.exchangeFor,
+      handoverSpot: listing.handoverSpot,
+      notes: listing.notes,
+      imageUrl: listing.imageUrl,
+      asDraft,
+      ...(editingListing?.updatedAt
+        ? { expectedUpdatedAt: editingListing.updatedAt }
+        : {}),
     };
 
-    setRequests((prev) => [newReq, ...prev]);
-    pushNotification(
-      listing.ownerId,
-      `New ${listing.type.toLowerCase()} request on ${listing.code}`,
-      `${currentUser.name} sent a request for "${listing.title}".`,
-      listing.id
-    );
-  };
-
-  const handleAcceptRequest = (requestId: string) => {
-    if (!currentUser) return;
-    const target = requests.find((r) => r.id === requestId);
-    if (!target || target.ownerId !== currentUser.id || target.status !== 'Requested') {
-      return;
-    }
-
-    const targetListing = listings.find((l) => l.id === target.listingId);
-    if (!targetListing || targetListing.status !== 'Active') {
-      // Conflict prevention (FR-STATE-03, FR-EXCH-05)
-      return;
-    }
-
-    setRequests((prev) =>
-      prev.map((r) => {
-        if (r.id === requestId) return { ...r, status: 'Accepted' };
-        if (r.listingId === target.listingId && r.status === 'Requested') {
-          return { ...r, status: 'Rejected' };
-        }
-        return r;
-      })
-    );
-
-    setListings((prev) =>
-      prev.map((l) => (l.id === target.listingId ? { ...l, status: 'Reserved' } : l))
-    );
-
-    pushNotification(
-      target.proposerId,
-      `Request accepted on ${target.listingCode}`,
-      `${currentUser.name} accepted your request and reserved "${target.listingTitle}" for handover at ${target.handoverSpot}.`,
-      target.listingId
-    );
-  };
-
-  const handleRejectRequest = (requestId: string) => {
-    if (!currentUser) return;
-    const target = requests.find((r) => r.id === requestId);
-    if (!target || target.ownerId !== currentUser.id || target.status !== 'Requested') {
-      return;
-    }
-
-    setRequests((prev) =>
-      prev.map((r) => (r.id === requestId ? { ...r, status: 'Rejected' } : r))
-    );
-
-    pushNotification(
-      target.proposerId,
-      `Request declined on ${target.listingCode}`,
-      `${currentUser.name} declined your request for "${target.listingTitle}".`,
-      target.listingId
-    );
-  };
-
-  const handleCancelRequest = (requestId: string) => {
-    if (!currentUser) return;
-    const target = requests.find((r) => r.id === requestId);
-    if (
-      !target ||
-      (target.proposerId !== currentUser.id && target.ownerId !== currentUser.id)
-    ) {
-      return;
-    }
-
-    const wasAccepted = target.status === 'Accepted';
-    setRequests((prev) =>
-      prev.map((r) => (r.id === requestId ? { ...r, status: 'Cancelled' } : r))
-    );
-
-    if (wasAccepted) {
-      // Release reservation safely back to Active (Section 10, FR-STATE-04)
-      setListings((prev) =>
-        prev.map((l) =>
-          l.id === target.listingId && l.status === 'Reserved'
-            ? { ...l, status: 'Active' }
-            : l
-        )
-      );
-      const notifyUserId =
-        currentUser.id === target.ownerId ? target.proposerId : target.ownerId;
-      pushNotification(
-        notifyUserId,
-        `Reservation cancelled on ${target.listingCode}`,
-        `${currentUser.name} cancelled the accepted handover; listing is available again.`,
-        target.listingId
-      );
-    }
-  };
-
-  const handleConfirmHandover = (requestId: string) => {
-    if (!currentUser) return;
-    const target = requests.find((r) => r.id === requestId);
-    if (!target || target.status !== 'Accepted') return;
-
-    const isOwner = target.ownerId === currentUser.id;
-    const isProposer = target.proposerId === currentUser.id;
-    if (!isOwner && !isProposer) return;
-
-    const nextOwnerConfirmed = isOwner ? true : target.ownerConfirmed;
-    const nextProposerConfirmed = isProposer ? true : target.proposerConfirmed;
-    const bothConfirmed = nextOwnerConfirmed && nextProposerConfirmed;
-
-    setRequests((prev) =>
-      prev.map((r) =>
-        r.id === requestId
-          ? {
-              ...r,
-              ownerConfirmed: nextOwnerConfirmed,
-              proposerConfirmed: nextProposerConfirmed,
-              status: bothConfirmed ? 'Completed' : 'Accepted',
-            }
-          : r
-      )
-    );
-
-    if (bothConfirmed) {
-      const targetListing = listings.find((l) => l.id === target.listingId);
-      setListings((prev) =>
-        prev.map((l) =>
-          l.id === target.listingId ? { ...l, status: 'Completed' } : l
-        )
-      );
-
-      // Idempotent canonical completion record (FR-STATE-05)
-      if (!completions.some((c) => c.listingId === target.listingId)) {
-        setCompletions((prev) => [
-          {
-            id: `comp-${Date.now()}`,
-            listingId: target.listingId,
-            listingCode: target.listingCode,
-            listingType: target.listingType,
-            category: targetListing?.category || 'Other',
-            ownerId: target.ownerId,
-            recipientId: target.proposerId,
-            completedAt: new Date().toISOString(),
-            monthKey: new Date().toISOString().slice(0, 7),
-          },
-          ...prev,
-        ]);
-
-        setAccounts((prev) =>
-          prev.map((acc) =>
-            acc.id === target.ownerId || acc.id === target.proposerId
-              ? { ...acc, swapsCount: acc.swapsCount + 1 }
-              : acc
-          )
-        );
-      }
-
-      pushNotification(
-        target.ownerId,
-        `Reuse completed for ${target.listingCode}`,
-        `Both participants confirmed handover for "${target.listingTitle}".`,
-        target.listingId
-      );
-      pushNotification(
-        target.proposerId,
-        `Reuse completed for ${target.listingCode}`,
-        `Both participants confirmed handover for "${target.listingTitle}".`,
-        target.listingId
-      );
-    }
-  };
-
-  const handlePublishListing = (listing: Listing, asDraft: boolean) => {
-    const exists = listings.some((l) => l.id === listing.id);
-    if (exists) {
-      setListings((prev) => prev.map((l) => (l.id === listing.id ? listing : l)));
-    } else {
-      setListings((prev) => [listing, ...prev]);
-      if (currentUser) {
-        appendAuditLog({
-          actorId: currentUser.id,
-          actorName: currentUser.name,
-          action: asDraft ? 'LISTING_DRAFT_SAVED' : 'LISTING_CREATED',
-          targetType: 'listing',
-          targetId: listing.code,
-          newState: listing.status,
-          reason: `${listing.type} listing created in ${listing.category}`,
-        });
-      }
-    }
+    const res = isEdit
+      ? await apiClient.listings.update(listing.id, body)
+      : await apiClient.listings.create(body);
 
     setEditingListing(null);
+    await hydrateData(currentUser);
     setActiveTab('explore');
-    setSelectedListingId(listing.id);
+    setSelectedListingId(res.listing.id);
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
@@ -464,168 +347,186 @@ export default function App() {
     setActiveTab('post');
   };
 
-  const handleDeleteListing = (listingId: string) => {
-    if (!currentUser) return;
-    const target = listings.find((l) => l.id === listingId);
-    if (!target || target.ownerId !== currentUser.id) return;
-
-    setListings((prev) =>
-      prev.map((l) => (l.id === listingId ? { ...l, status: 'Removed' } : l))
-    );
-
-    // Cancel any open requests on removed listing (Section 10)
-    const affected = requests.filter(
-      (r) =>
-        r.listingId === listingId &&
-        (r.status === 'Requested' || r.status === 'Accepted')
-    );
-    if (affected.length > 0) {
-      setRequests((prev) =>
-        prev.map((r) =>
-          r.listingId === listingId &&
-          (r.status === 'Requested' || r.status === 'Accepted')
-            ? { ...r, status: 'Cancelled' }
-            : r
-        )
-      );
-      affected.forEach((r) => {
-        pushNotification(
-          r.proposerId,
-          `Listing removed: ${target.code}`,
-          `The owner removed "${target.title}", so your request was closed.`
-        );
-      });
-    }
-
-    appendAuditLog({
-      actorId: currentUser.id,
-      actorName: currentUser.name,
-      action: 'LISTING_REMOVED',
-      targetType: 'listing',
-      targetId: target.code,
-      previousState: target.status,
-      newState: 'Removed',
-      reason: 'Removed by listing owner',
-    });
-
-    if (selectedListingId === listingId) {
-      setSelectedListingId(null);
+  const handleDeleteListing = async (listingId: string) => {
+    try {
+      await apiClient.listings.remove(listingId);
+      if (selectedListingId === listingId) setSelectedListingId(null);
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to remove listing.');
     }
   };
 
-  const handlePublishDraft = (listingId: string) => {
-    if (!currentUser) return;
-    const target = listings.find((l) => l.id === listingId);
-    if (!target || target.ownerId !== currentUser.id || target.status !== 'Draft') {
-      return;
+  const handlePublishDraft = async (listingId: string) => {
+    try {
+      await apiClient.listings.publishDraft(listingId);
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to publish draft.');
     }
-    const nextStatus = preModerationEnabled ? 'Pending Moderation' : 'Active';
-    setListings((prev) =>
-      prev.map((l) => (l.id === listingId ? { ...l, status: nextStatus } : l))
-    );
   };
 
-  const handleSubmitReport = (listingId: string, reason: string, details: string) => {
-    if (!currentUser || currentUser.verificationStatus !== 'Verified') return;
-    const duplicate = reports.some(
-      (r) => r.listingId === listingId && r.reporterId === currentUser.id
-    );
-    if (duplicate) return;
-
-    const target = listings.find((l) => l.id === listingId);
-    if (!target) return;
-
-    setReports((prev) => [
-      {
-        id: `rep-${Date.now()}`,
-        listingId,
-        listingCode: target.code,
-        listingTitle: target.title,
-        reporterId: currentUser.id,
-        reason,
-        details,
-        status: 'Open',
-        createdAt: 'Just now',
-      },
-      ...prev,
-    ]);
+  const handleSubmitReport = async (
+    listingId: string,
+    reason: string,
+    details: string
+  ) => {
+    try {
+      await apiClient.reports.submit({ listingId, reason, details });
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to submit report.');
+    }
   };
 
   // Auth & Profile handlers
-  const handleRegisterStudent = ({
+  const handleSwitchAccount = async (accountId: string | null) => {
+    try {
+      if (accountId === null) {
+        localStorage.setItem(GUEST_MODE_KEY, 'true');
+        setStoredToken(null);
+        setVerificationHint(undefined);
+        await hydrateData(null);
+        return;
+      }
+      localStorage.removeItem(GUEST_MODE_KEY);
+      const res = await apiClient.auth.demoSwitch(accountId);
+      setStoredToken(res.token);
+      setVerificationHint(undefined);
+      await hydrateData(res.user);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Account switch failed.');
+    }
+  };
+
+  const handleLogin = async ({
+    email,
+    password,
+  }: {
+    email: string;
+    password: string;
+  }) => {
+    try {
+      localStorage.removeItem(GUEST_MODE_KEY);
+      const res = await apiClient.auth.login({ email, password });
+      setStoredToken(res.token);
+      setVerificationHint(undefined);
+      await hydrateData(res.user);
+      return { ok: true, message: 'Signed in successfully.' };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Login failed.',
+      };
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await apiClient.auth.logout();
+    } catch {
+      // Clear local session regardless
+    }
+    localStorage.setItem(GUEST_MODE_KEY, 'true');
+    setStoredToken(null);
+    setVerificationHint(undefined);
+    await hydrateData(null);
+  };
+
+  const handleRegisterStudent = async ({
     name,
     email,
+    password,
     college,
     department,
     hostel,
   }: {
     name: string;
     email: string;
+    password: string;
     college: string;
     department: string;
     hostel: string;
   }) => {
-    const normalized = email.trim().toLowerCase();
-    if (accounts.some((a) => a.email.toLowerCase() === normalized)) {
+    try {
+      localStorage.removeItem(GUEST_MODE_KEY);
+      const res = await apiClient.auth.register({
+        name,
+        email,
+        password,
+        college,
+        department,
+        hostel,
+      });
+      setStoredToken(res.token);
+      setVerificationHint(res.verificationHint);
+      await hydrateData(res.user);
+      return {
+        ok: true,
+        message: res.verificationHint
+          ? `Pending student account created for ${college}. Enter OTP "${res.verificationHint}" to verify affiliation.`
+          : `Pending student account created for ${college}. Enter your verification OTP to confirm affiliation.`,
+      };
+    } catch (err) {
       return {
         ok: false,
-        message: 'An account with this identifier already exists. Switch to it above instead.',
+        message: err instanceof Error ? err.message : 'Registration failed.',
       };
     }
-    const initials = name
-      .trim()
-      .split(/\s+/)
-      .map((p) => p[0]?.toUpperCase() || '')
-      .join('')
-      .slice(0, 2);
-
-    const newAcc: AccountProfile = {
-      id: `user-reg-${Date.now()}`,
-      name: name.trim(),
-      email: normalized,
-      college,
-      department: department.trim(),
-      hostel: hostel.trim(),
-      swapsCount: 0,
-      role: 'student',
-      verificationStatus: 'Pending',
-      initials: initials || 'ST',
-      privacy: {
-        showDepartment: true,
-        showHostel: true,
-        allowHandoverContact: true,
-      },
-    };
-    setAccounts((prev) => [...prev, newAcc]);
-    setCurrentUserId(newAcc.id);
-    return {
-      ok: true,
-      message: `Pending student account created for ${college}. Enter OTP "123456" to verify affiliation.`,
-    };
   };
 
-  const handleVerifyAccount = (accountId: string, otpCode: string) => {
-    if (otpCode.trim() !== '123456') {
+  const handleRequestUnsupportedCollege = async (
+    institutionName: string,
+    email?: string
+  ) => {
+    try {
+      await apiClient.colleges.requestSupport(institutionName, email);
+      return {
+        ok: true,
+        message: `Campus expansion request logged for "${institutionName}". Account remains unverified until onboarded.`,
+      };
+    } catch (err) {
       return {
         ok: false,
-        message: 'Invalid verification code. Use demo OTP "123456" to confirm college affiliation.',
+        message: err instanceof Error ? err.message : 'Failed to log college request.',
       };
     }
-    setAccounts((prev) =>
-      prev.map((a) =>
-        a.id === accountId ? { ...a, verificationStatus: 'Verified' } : a
-      )
-    );
-    pushNotification(
-      accountId,
-      'College affiliation verified',
-      'Your student account is now verified for Sale, Exchange, and Donation participation.'
-    );
-    return { ok: true, message: 'College affiliation verified successfully.' };
   };
 
-  const handleUpdateProfile = (
-    accountId: string,
+  const handleVerifyAccount = async (_accountId: string, otpCode: string) => {
+    try {
+      const res = await apiClient.auth.verify(otpCode);
+      setVerificationHint(undefined);
+      await hydrateData(res.user);
+      return { ok: true, message: 'College affiliation verified successfully.' };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Verification failed.',
+      };
+    }
+  };
+
+  const handleResendOtp = async () => {
+    try {
+      const res = await apiClient.auth.resendOtp();
+      setVerificationHint(res.verificationHint);
+      return {
+        ok: true,
+        message: res.verificationHint
+          ? `Verification OTP issued: ${res.verificationHint}`
+          : 'Verification OTP sent.',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Could not send OTP.',
+      };
+    }
+  };
+
+  const handleUpdateProfile = async (
+    _accountId: string,
     updates: {
       name: string;
       department: string;
@@ -633,182 +534,111 @@ export default function App() {
       privacy: StudentPrivacy;
     }
   ) => {
-    if (!currentUser || currentUser.id !== accountId) return;
-    setAccounts((prev) =>
-      prev.map((a) => (a.id === accountId ? { ...a, ...updates } : a))
-    );
+    try {
+      const res = await apiClient.users.updateMe(updates);
+      await hydrateData(res.user);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to update profile.');
+    }
   };
 
-  // Admin handlers (strictly guarded by role === 'admin')
-  const handleTogglePreModeration = () => {
-    if (!currentUser || currentUser.role !== 'admin') return;
-    const next = !preModerationEnabled;
-    setPreModerationEnabled(next);
-    appendAuditLog({
-      actorId: currentUser.id,
-      actorName: currentUser.name,
-      action: 'POLICY_TOGGLED',
-      targetType: 'policy',
-      targetId: 'pre-moderation',
-      previousState: preModerationEnabled ? 'Pre-Moderation' : 'Post-Moderation',
-      newState: next ? 'Pre-Moderation' : 'Post-Moderation',
-      reason: 'Updated listing publication moderation policy',
-    });
+  // Admin handlers
+  const handleTogglePreModeration = async () => {
+    try {
+      await apiClient.admin.togglePolicy(!preModerationEnabled);
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to update policy.');
+    }
   };
 
-  const handleModerateListing = (
+  const handleModerateListing = async (
     listingId: string,
     decision: 'Active' | 'Rejected' | 'Removed',
     reason: string
   ) => {
-    if (!currentUser || currentUser.role !== 'admin') return;
-    const target = listings.find((l) => l.id === listingId);
-    if (!target) return;
-
-    setListings((prev) =>
-      prev.map((l) =>
-        l.id === listingId ? { ...l, status: decision, moderationReason: reason } : l
-      )
-    );
-    pushNotification(
-      target.ownerId,
-      `Listing ${target.code} ${decision.toLowerCase()}`,
-      `Moderator decision: ${reason}`,
-      target.id
-    );
-    appendAuditLog({
-      actorId: currentUser.id,
-      actorName: currentUser.name,
-      action: `LISTING_${decision.toUpperCase()}`,
-      targetType: 'listing',
-      targetId: target.code,
-      previousState: target.status,
-      newState: decision,
-      reason,
-    });
+    try {
+      await apiClient.admin.moderateListing(listingId, decision, reason);
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Moderation failed.');
+    }
   };
 
-  const handleResolveReport = (
+  const handleResolveReport = async (
     reportId: string,
     status: 'Resolved' | 'Dismissed',
     note: string
   ) => {
-    if (!currentUser || currentUser.role !== 'admin') return;
-    const target = reports.find((r) => r.id === reportId);
-    if (!target || target.status !== 'Open') return;
-
-    setReports((prev) =>
-      prev.map((r) =>
-        r.id === reportId
-          ? { ...r, status, resolutionNote: note, resolvedBy: currentUser.name }
-          : r
-      )
-    );
-    pushNotification(
-      target.reporterId,
-      `Report ${status.toLowerCase()} for ${target.listingCode}`,
-      `Moderator resolution: ${note}`,
-      target.listingId
-    );
-    appendAuditLog({
-      actorId: currentUser.id,
-      actorName: currentUser.name,
-      action: `REPORT_${status.toUpperCase()}`,
-      targetType: 'report',
-      targetId: target.id,
-      previousState: 'Open',
-      newState: status,
-      reason: note,
-    });
+    try {
+      await apiClient.admin.resolveReport(reportId, status, note);
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to resolve report.');
+    }
   };
 
-  const handleUpdateUserStatus = (
+  const handleUpdateUserStatus = async (
     userId: string,
     status: 'Verified' | 'Suspended',
     reason: string
   ) => {
-    if (!currentUser || currentUser.role !== 'admin') return;
-    const target = accounts.find((a) => a.id === userId);
-    if (!target) return;
-
-    setAccounts((prev) =>
-      prev.map((a) =>
-        a.id === userId
-          ? {
-              ...a,
-              verificationStatus: status,
-              suspensionReason: status === 'Suspended' ? reason : undefined,
-            }
-          : a
-      )
-    );
-    pushNotification(
-      userId,
-      `Account status changed to ${status}`,
-      reason
-    );
-    appendAuditLog({
-      actorId: currentUser.id,
-      actorName: currentUser.name,
-      action: status === 'Suspended' ? 'USER_SUSPENDED' : 'USER_VERIFIED',
-      targetType: 'user',
-      targetId: target.name,
-      previousState: target.verificationStatus,
-      newState: status,
-      reason,
-    });
+    try {
+      await apiClient.admin.updateUserStatus(userId, status, reason);
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to update user.');
+    }
   };
 
-  const handleAddCategory = (name: string) => {
-    if (!currentUser || currentUser.role !== 'admin') return;
-    if (categories.some((c) => c.name.toLowerCase() === name.toLowerCase())) return;
-    const newCat: CategoryItem = {
-      id: `cat-${Date.now()}`,
-      name,
-      active: true,
-    };
-    setCategories((prev) => [...prev, newCat]);
-    appendAuditLog({
-      actorId: currentUser.id,
-      actorName: currentUser.name,
-      action: 'CATEGORY_ADDED',
-      targetType: 'category',
-      targetId: name,
-      newState: 'Active',
-      reason: 'Approved campus category added',
-    });
+  const handleAddCategory = async (name: string) => {
+    try {
+      await apiClient.admin.addCategory(name);
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to add category.');
+    }
   };
 
-  const handleToggleCategory = (categoryId: string) => {
-    if (!currentUser || currentUser.role !== 'admin') return;
-    const target = categories.find((c) => c.id === categoryId);
-    if (!target) return;
-    setCategories((prev) =>
-      prev.map((c) => (c.id === categoryId ? { ...c, active: !c.active } : c))
-    );
-    appendAuditLog({
-      actorId: currentUser.id,
-      actorName: currentUser.name,
-      action: 'CATEGORY_TOGGLED',
-      targetType: 'category',
-      targetId: target.name,
-      previousState: target.active ? 'Active' : 'Disabled',
-      newState: !target.active ? 'Active' : 'Disabled',
-      reason: 'Admin updated category availability',
-    });
+  const handleToggleCategory = async (categoryId: string) => {
+    try {
+      await apiClient.admin.toggleCategory(categoryId);
+      await hydrateData(currentUser);
+    } catch (err) {
+      setApiBanner(err instanceof Error ? err.message : 'Failed to toggle category.');
+    }
   };
 
-  const handleMarkNotificationRead = (notifId: string) => {
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === notifId ? { ...n, read: true } : n))
-    );
+  const handleRevealUserEmails = async () => {
+    try {
+      const res = await apiClient.admin.users(true);
+      setAccounts((prev) => mergeAccountLists(prev, res.users));
+    } catch {
+      // Ignore
+    }
   };
 
-  const handleMarkAllRead = () => {
+  const handleMarkNotificationRead = async (notifId: string) => {
+    try {
+      await apiClient.notifications.markRead(notifId);
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notifId ? { ...n, read: true } : n))
+      );
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleMarkAllRead = async () => {
     if (!currentUser) return;
-    setNotifications((prev) =>
-      prev.map((n) => (n.userId === currentUser.id ? { ...n, read: true } : n))
-    );
+    try {
+      await apiClient.notifications.markAllRead();
+      setNotifications((prev) =>
+        prev.map((n) => (n.userId === currentUser.id ? { ...n, read: true } : n))
+      );
+    } catch {
+      // Ignore
+    }
   };
 
   const unreadAlertsCount = currentUser
@@ -824,7 +654,9 @@ export default function App() {
   const activityBadgeCount = unreadAlertsCount + openUserRequestsCount;
 
   const selectedOwner = selectedListing
-    ? accounts.find((a) => a.id === selectedListing.ownerId) || accounts[0]
+    ? selectedListing.owner ||
+      accounts.find((a) => a.id === selectedListing.ownerId) ||
+      accounts[0]
     : null;
 
   return (
@@ -832,7 +664,6 @@ export default function App() {
       {/* Desktop 3-Zone Top Navigation Bar */}
       <header className="hidden md:block sticky top-0 z-40 bg-light-surface dark:bg-dark-surface border-b-[1.5px] border-light-outline-variant dark:border-dark-outline-variant">
         <div className="max-w-6xl mx-auto px-8 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-element Brand Wordmark */}
           <button
             type="button"
             onClick={() => handleNavigateTab('explore')}
@@ -841,7 +672,6 @@ export default function App() {
             ReLoop
           </button>
 
-          {/* Zone 2: Concise single-line nav links */}
           <nav aria-label="Desktop navigation" className="flex items-center gap-6">
             <button
               type="button"
@@ -891,7 +721,6 @@ export default function App() {
             )}
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
           <div className="shrink-0">
             <button
               type="button"
@@ -904,7 +733,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Mobile Top Bar (hidden on Listing Details which renders its own Contextual Header) */}
+      {/* Mobile Top Bar */}
       {!selectedListing && (
         <header className="md:hidden sticky top-0 z-30 bg-light-surface dark:bg-dark-surface border-b-[1.5px] border-light-outline-variant dark:border-dark-outline-variant px-page-margin h-13 flex items-center justify-between gap-gutter-sm">
           <button
@@ -940,14 +769,36 @@ export default function App() {
         </header>
       )}
 
+      {apiBanner && (
+        <div
+          role="alert"
+          className="max-w-6xl w-full mx-auto px-page-margin md:px-8 pt-3"
+        >
+          <div className="rounded border-[1.5px] border-light-error bg-light-error-container/50 p-3 flex items-center justify-between gap-3">
+            <span className="font-body text-body-sm">{apiBanner}</span>
+            <button
+              type="button"
+              onClick={() => void hydrateData()}
+              className="px-3 py-1 rounded border-[1.5px] border-light-outline-variant font-label text-label-sm shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Route Outlet */}
       <div className="flex-1">
-        {selectedListing && selectedOwner ? (
+        {isLoading ? (
+          <div className="max-w-6xl mx-auto px-page-margin md:px-8 py-12 font-body text-body-md text-light-on-surface-variant">
+            Loading campus marketplace...
+          </div>
+        ) : selectedListing && selectedOwner ? (
           <ListingDetailsView
             listing={selectedListing}
             owner={selectedOwner}
             currentUser={currentUser}
-            isSaved={currentSavedIds.includes(selectedListing.id)}
+            isSaved={savedIds.includes(selectedListing.id)}
             existingRequest={
               currentUser
                 ? requests.find(
@@ -980,7 +831,7 @@ export default function App() {
             accounts={accounts}
             categories={categories}
             currentUser={currentUser}
-            savedIds={currentSavedIds}
+            savedIds={savedIds}
             onSelectListing={handleSelectListing}
             onToggleSave={handleToggleSave}
             onGoToPost={() => handleNavigateTab('post')}
@@ -1001,7 +852,7 @@ export default function App() {
             currentUser={currentUser}
             accounts={accounts}
             listings={listings}
-            savedIds={currentSavedIds}
+            savedIds={savedIds}
             requests={requests}
             notifications={notifications}
             reports={reports}
@@ -1023,11 +874,17 @@ export default function App() {
           <ProfileView
             currentUser={currentUser}
             accounts={accounts}
+            colleges={colleges}
             isDark={isDark}
+            verificationHint={verificationHint}
             onToggleTheme={() => setIsDark((prev) => !prev)}
-            onSwitchAccount={(id) => setCurrentUserId(id)}
+            onSwitchAccount={handleSwitchAccount}
+            onLogin={handleLogin}
+            onLogout={handleLogout}
             onRegisterStudent={handleRegisterStudent}
+            onRequestUnsupportedCollege={handleRequestUnsupportedCollege}
             onVerifyAccount={handleVerifyAccount}
+            onResendOtp={handleResendOtp}
             onUpdateProfile={handleUpdateProfile}
             onOpenAdmin={() => handleNavigateTab('admin')}
           />
@@ -1047,12 +904,13 @@ export default function App() {
             onUpdateUserStatus={handleUpdateUserStatus}
             onAddCategory={handleAddCategory}
             onToggleCategory={handleToggleCategory}
+            onRevealUserEmails={handleRevealUserEmails}
             onBackToExplore={() => handleNavigateTab('explore')}
           />
         )}
       </div>
 
-      {/* Mobile 3-Tab Bottom Navigation Bar (Shell Parity with Listing_Details.html) */}
+      {/* Mobile 3-Tab Bottom Navigation Bar */}
       <nav
         aria-label="Primary navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-t-[1.5px] border-light-outline-variant dark:border-dark-outline-variant px-gutter-lg py-gutter-sm grid grid-cols-3"

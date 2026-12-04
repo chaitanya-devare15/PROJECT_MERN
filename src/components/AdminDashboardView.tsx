@@ -35,6 +35,7 @@ interface AdminDashboardViewProps {
   ) => void;
   onAddCategory: (name: string) => void;
   onToggleCategory: (categoryId: string) => void;
+  onRevealUserEmails?: () => void;
   onBackToExplore: () => void;
 }
 
@@ -68,6 +69,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onUpdateUserStatus,
   onAddCategory,
   onToggleCategory,
+  onRevealUserEmails,
   onBackToExplore,
 }) => {
   const [section, setSection] = useState<AdminSection>('overview');
@@ -499,12 +501,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     <span>{revealed ? u.email : maskEmail(u.email)}</span>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const next = !revealed;
+                        if (next && onRevealUserEmails) {
+                          onRevealUserEmails();
+                        }
                         setRevealedEmails((prev) => ({
                           ...prev,
-                          [u.id]: !prev[u.id],
-                        }))
-                      }
+                          [u.id]: next,
+                        }));
+                      }}
                       className="underline font-label text-label-sm"
                     >
                       {revealed ? 'Mask' : 'Reveal'}

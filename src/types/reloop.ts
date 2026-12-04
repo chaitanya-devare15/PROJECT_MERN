@@ -49,6 +49,7 @@ export interface Listing {
   category: string;
   postedAgo: string;
   createdAt: number;
+  updatedAt?: string;
   type: ListingType;
   status: ListingStatus;
   priceInr?: number;
@@ -59,9 +60,17 @@ export interface Listing {
   imageUrl: string;
   imageAlt: string;
   ownerId: string;
+  owner?: AccountProfile;
   handoverSpot: string;
   handoverGuidance: string;
   moderationReason?: string;
+}
+
+export interface CollegeItem {
+  id: string;
+  name: string;
+  emailDomain: string;
+  active: boolean;
 }
 
 export type InteractionStatus =

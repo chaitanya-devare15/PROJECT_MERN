@@ -1,0 +1,23 @@
+# Security Specification
+
+- **Password Hashing:** `crypto.scryptSync` with 16-byte random salt (`N=16384, r=8, p=1`) and `crypto.timingSafeEqual` for verification.
+- **JWT Sessions:** HMAC-SHA256 signed JWTs (`alg: HS256`) containing `{ sub, role, jti, iat, exp }`. Verified on every protected request; logout blacklists `jti` in `revoked_tokens`.
+- **OTP & Recovery Tokens:** Generated with `crypto.randomInt` / `crypto.randomBytes`, stored only as SHA-256 hashes with expiry (`10 min` for OTP, `15 min` for password reset) and `used_at` single-use enforcement. Never logged in audit logs.
+- **Authorization & RBAC:**
+  - `requireAuth`: Verifies JWT, checks token not revoked, loads live user from DB (never trusts client-supplied `userId`, `role`, or `college`).
+  - `requireActiveAccount`: Rejects `Suspended` accounts (`403 ACCOUNT_SUSPENDED`).
+  - `requireVerifiedStudent`: Requires `verificationStatus === 'Verified'` and non-suspended status.
+  - `requireAdmin`: Requires `role === 'admin'`.
+  - Object-level ownership checks enforced in services (`listing.ownerId === req.user.id`, `request.ownerId/proposerId === req.user.id`, `notification.userId === req.user.id`).
+- **Rate Limiting:** In-memory sliding-window rate limiter on `/auth/login`, `/auth/register`, `/auth/verify`, `/auth/forgot-password`, `/reports`, and request submission (`429 RATE_LIMITED`).
+- **Security Headers & CORS:** Explicit security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cross-Origin-Resource-Policy: same-site`, `Content-Security-Policy` on uploads) and configurable `CORS_ORIGIN`.
+- **File Upload Security:**
+  - Strict 3 MB limit (`MAX_UPLOAD_BYTES`).
+  - Checks both declared MIME and actual file magic bytes (JPEG `FF D8 FF`, PNG `89 50 4E 47`, WebP `RIFF....WEBP`).
+  - Saves with random UUID filename (`<uuid>.<ext>`), never uses user-supplied filename in paths (`path.basename` / no traversal).
+  - Serves `/uploads/*` with `X-Content-Type-Options: nosniff`.
+- **Sensitive Data Protection:**
+  - Never expose `passwordHash`, JWT secret, OTP hashes, or raw stack traces.
+  - Public listing responses project only privacy-permitted owner fields (`showDepartment`, `showHostel`) and never include `email`.
+  - Admin user list masks student emails by default unless explicitly revealed with audit entry.
+- **SQL Injection Prevention:** 100% parameterized prepared statements via `node:sqlite`.
