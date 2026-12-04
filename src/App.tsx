@@ -203,7 +203,7 @@ export default function App() {
       setApiBanner(
         err instanceof ApiError
           ? err.message
-          : 'Unable to reach ReLoop backend API (expected on port 4000).'
+          : 'Unable to reach ReLoop backend API (/api/v1).'
       );
     } finally {
       setIsLoading(false);
@@ -395,6 +395,12 @@ export default function App() {
       setVerificationHint(undefined);
       await hydrateData(res.user);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        setApiBanner(
+          'Demo session switcher is disabled in production. Please register or sign in with email and password.'
+        );
+        return;
+      }
       setApiBanner(err instanceof Error ? err.message : 'Account switch failed.');
     }
   };

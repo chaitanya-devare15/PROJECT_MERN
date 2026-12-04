@@ -67,24 +67,38 @@ async function requestJson<T>(
     body,
   });
 
-  const payload = (await res.json()) as {
-    success: boolean;
+  const rawText = await res.text();
+  type ApiEnvelope = {
+    success?: boolean;
     data?: T;
     message?: string;
     code?: string;
     errors?: Array<{ field: string; message: string }>;
   };
+  let payload: ApiEnvelope | null = null;
 
-  if (!res.ok || !payload.success) {
+  if (rawText) {
+    try {
+      payload = JSON.parse(rawText) as ApiEnvelope;
+    } catch {
+      payload = null;
+    }
+  }
+
+  const parsed = payload as ApiEnvelope | null;
+  if (!res.ok || !parsed?.success) {
     throw new ApiError(
       res.status,
-      payload.code || 'API_ERROR',
-      payload.message || 'Request failed.',
-      payload.errors
+      parsed?.code || 'API_ERROR',
+      parsed?.message ||
+        (res.status >= 500
+          ? 'Backend API is unreachable. Ensure the backend server is running.'
+          : `Request failed with status ${res.status}.`),
+      parsed?.errors
     );
   }
 
-  return payload.data as T;
+  return parsed.data as T;
 }
 
 export const apiClient = {
