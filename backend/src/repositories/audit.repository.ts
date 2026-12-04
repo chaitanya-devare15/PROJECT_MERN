@@ -1,78 +1,59 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbModels } from '../models/mongoose.js';
 import type { AuditLogEntry } from '../models/types.js';
 import { formatIstTimestamp } from '../utils/time.js';
 
-interface AuditRow {
-  id: string;
-  actor_id: string;
-  actor_name: string;
-  action: string;
-  target_type: AuditLogEntry['targetType'];
-  target_id: string;
-  previous_state: string | null;
-  new_state: string | null;
-  reason: string;
-  timestamp: string;
-}
-
 export class AuditRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly models: DbModels) {}
 
-  append(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>): AuditLogEntry {
+  async append(
+    entry: Omit<AuditLogEntry, 'id' | 'timestamp'>
+  ): Promise<AuditLogEntry> {
     const id = `audit-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`;
     const timestamp = formatIstTimestamp();
-    this.db
-      .prepare(
-        `INSERT INTO audit_logs (
-          id, actor_id, actor_name, action, target_type, target_id,
-          previous_state, new_state, reason, timestamp
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        entry.actorId,
-        entry.actorName,
-        entry.action,
-        entry.targetType,
-        entry.targetId,
-        entry.previousState ?? null,
-        entry.newState ?? null,
-        entry.reason,
-        timestamp
-      );
-
-    return {
-      ...entry,
-      id,
+    await this.models.AuditLog.create({
+      _id: id,
+      actorId: entry.actorId,
+      actorName: entry.actorName,
+      action: entry.action,
+      targetType: entry.targetType,
+      targetId: entry.targetId,
+      previousState: entry.previousState ?? null,
+      newState: entry.newState ?? null,
+      reason: entry.reason,
       timestamp,
-    };
+      createdAtMs: Date.now(),
+    });
+    return { ...entry, id, timestamp };
   }
 
-  list(page = 1, limit = 50): { items: AuditLogEntry[]; total: number } {
-    const offset = (page - 1) * limit;
-    const totalRow = this.db
-      .prepare('SELECT COUNT(*) AS count FROM audit_logs')
-      .get() as { count: number };
-    const rows = this.db
-      .prepare(
-        'SELECT * FROM audit_logs ORDER BY rowid DESC LIMIT ? OFFSET ?'
-      )
-      .all(limit, offset) as unknown as AuditRow[];
+  async list(
+    page = 1,
+    limit = 50
+  ): Promise<{ items: AuditLogEntry[]; total: number }> {
+    const skip = (page - 1) * limit;
+    const [total, docs] = await Promise.all([
+      this.models.AuditLog.countDocuments(),
+      this.models.AuditLog.find()
+        .sort({ createdAtMs: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+    ]);
 
     return {
-      total: totalRow.count,
-      items: rows.map((r) => ({
-        id: r.id,
-        actorId: r.actor_id,
-        actorName: r.actor_name,
-        action: r.action,
-        targetType: r.target_type,
-        targetId: r.target_id,
-        ...(r.previous_state ? { previousState: r.previous_state } : {}),
-        ...(r.new_state ? { newState: r.new_state } : {}),
-        reason: r.reason,
-        timestamp: r.timestamp,
+      total,
+      items: docs.map((d) => ({
+        id: d._id,
+        actorId: d.actorId,
+        actorName: d.actorName,
+        action: d.action,
+        targetType: d.targetType,
+        targetId: d.targetId,
+        ...(d.previousState ? { previousState: d.previousState } : {}),
+        ...(d.newState ? { newState: d.newState } : {}),
+        reason: d.reason,
+        timestamp: d.timestamp,
       })),
     };
   }

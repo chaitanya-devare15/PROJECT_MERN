@@ -333,21 +333,26 @@ test('reports deduplication, immutable resolution, and admin audit logs', async 
     assert.equal(overview.json.data?.metrics.msrrtTotal, 3);
     assert.equal(overview.json.data?.metrics.completionsByCategory.Books, 1);
 
-    // SQLite triggers enforce append-only audit_logs
-    assert.throws(() => {
-      t.db.prepare("UPDATE audit_logs SET reason = 'tampered'").run();
-    }, /append-only/i);
-    assert.throws(() => {
-      t.db.prepare('DELETE FROM audit_logs').run();
-    }, /append-only/i);
+    // Mongoose middleware enforces append-only audit_logs
+    await assert.rejects(
+      async () => {
+        await t.models.AuditLog.updateMany({}, { $set: { reason: 'tampered' } });
+      },
+      /append-only/i
+    );
+    await assert.rejects(
+      async () => {
+        await t.models.AuditLog.deleteMany({});
+      },
+      /append-only/i
+    );
 
     // Token cleanup job safely purges expired rows without touching valid ones
-    t.db
-      .prepare(
-        "INSERT INTO revoked_tokens (jti, expires_at) VALUES ('expired-jti', '2020-01-01T00:00:00Z')"
-      )
-      .run();
-    const purged = purgeExpiredTokens(t.db);
+    await t.models.RevokedToken.create({
+      _id: 'expired-jti',
+      expiresAt: '2020-01-01T00:00:00Z',
+    });
+    const purged = await purgeExpiredTokens(t.models);
     assert.equal(purged.revokedDeleted, 1);
   } finally {
     await t.cleanup();

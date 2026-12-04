@@ -1,38 +1,37 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { logger } from '../config/logger.js';
+import type { DbModels } from '../models/mongoose.js';
 
-export function purgeExpiredTokens(db: DatabaseSync): {
+export async function purgeExpiredTokens(models: DbModels): Promise<{
   revokedDeleted: number;
   verificationDeleted: number;
-} {
+}> {
   const nowIso = new Date().toISOString();
-  const rev = db
-    .prepare('DELETE FROM revoked_tokens WHERE expires_at <= ?')
-    .run(nowIso);
-  const ver = db
-    .prepare('DELETE FROM verification_tokens WHERE expires_at <= ?')
-    .run(nowIso);
+  const [rev, ver] = await Promise.all([
+    models.RevokedToken.deleteMany({ expiresAt: { $lte: nowIso } }),
+    models.VerificationToken.deleteMany({ expiresAt: { $lte: nowIso } }),
+  ]);
   return {
-    revokedDeleted: Number(rev.changes),
-    verificationDeleted: Number(ver.changes),
+    revokedDeleted: rev.deletedCount,
+    verificationDeleted: ver.deletedCount,
   };
 }
 
 export function startTokenCleanupJob(
-  db: DatabaseSync,
+  models: DbModels,
   intervalMs = 15 * 60 * 1000
 ): () => void {
   const timer = setInterval(() => {
-    try {
-      const purged = purgeExpiredTokens(db);
-      if (purged.revokedDeleted > 0 || purged.verificationDeleted > 0) {
-        logger.info('Purged expired auth tokens', purged);
-      }
-    } catch (err) {
-      logger.error('Token cleanup job failed', {
-        error: err instanceof Error ? err.message : String(err),
+    void purgeExpiredTokens(models)
+      .then((purged) => {
+        if (purged.revokedDeleted > 0 || purged.verificationDeleted > 0) {
+          logger.info('Purged expired auth tokens', purged);
+        }
+      })
+      .catch((err: unknown) => {
+        logger.error('Token cleanup job failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
       });
-    }
   }, intervalMs);
 
   timer.unref();

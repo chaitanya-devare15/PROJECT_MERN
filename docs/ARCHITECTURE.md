@@ -6,7 +6,7 @@ No pre-existing architecture diagram was present in the repository; this archite
 
 - **Frontend:** React 19 + TypeScript + Vite SPA (`src/`). Communicates with backend over REST JSON (`/api/v1/*`) using `fetch` with Bearer JWT authentication.
 - **Backend API Server:** Node.js v24 + Express 4 + TypeScript (`backend/src/`). Serves `/api/v1/*` APIs and static uploaded images under `/uploads/*`.
-- **Database:** Embedded SQLite (`node:sqlite` `DatabaseSync`) with `WAL` journal mode, `foreign_keys = ON`, and `BEGIN IMMEDIATE` transactions for conflict-free reservations and completions.
+- **Database:** MongoDB via Mongoose (`backend/src/models/mongoose.ts`), enforcing unique indexes, schema enums, and atomic `findOneAndUpdate` preconditions for conflict-free reservations and completions.
 - **File Storage:** Local disk storage (`backend/uploads/`) for uploaded listing images, abstracted behind an image storage utility (`utils/fileStorage.ts`).
 - **Authentication:** `scrypt` salted password hashing + HMAC-SHA256 signed JWTs + single-use SHA-256 hashed OTP & recovery tokens.
 - **Caching / Queues:** None required for MVP target (100 concurrent active sessions). Notification writes are isolated with error-safe fallback so core transactions never roll back on notification failure (`FR-NOTIF-03`).
@@ -27,9 +27,9 @@ Controller (HTTP req/res mapping, status codes)
    ↓
 Service (Business rules, state transitions, ACID transactions, notifications, audit)
    ↓
-Repository (Parameterized SQLite queries)
+Repository (Mongoose queries & atomic preconditions)
    ↓
-SQLite Database (backend/data/reloop.sqlite)
+MongoDB Database (`MONGODB_URI`)
 ```
 
 ## Module Boundaries

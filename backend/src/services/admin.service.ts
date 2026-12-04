@@ -1,5 +1,3 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { withTransaction } from '../config/database.js';
 import { logger } from '../config/logger.js';
 import type {
   AccountProfile,
@@ -32,7 +30,6 @@ function maskEmail(email: string): string {
 
 export class AdminService {
   constructor(
-    private readonly db: DatabaseSync,
     private readonly userRepo: UserRepository,
     private readonly listingRepo: ListingRepository,
     private readonly requestRepo: RequestRepository,
@@ -43,9 +40,14 @@ export class AdminService {
     private readonly auditRepo: AuditRepository
   ) {}
 
-  private notifySafe(userId: string, title: string, body: string, listingId?: string) {
+  private async notifySafe(
+    userId: string,
+    title: string,
+    body: string,
+    listingId?: string
+  ): Promise<void> {
     try {
-      this.notificationRepo.create({ userId, title, body, listingId });
+      await this.notificationRepo.create({ userId, title, body, listingId });
     } catch (err) {
       logger.error('Admin notification failed (non-fatal)', {
         userId,
@@ -55,7 +57,7 @@ export class AdminService {
     }
   }
 
-  getOverview(): {
+  async getOverview(): Promise<{
     metrics: {
       totalStudents: number;
       verifiedStudents: number;
@@ -70,11 +72,15 @@ export class AdminService {
     };
     preModerationEnabled: boolean;
     completions: CompletionRecord[];
-  } {
-    const studentCounts = this.userRepo.getStudentCounts();
-    const listingCounts = this.listingRepo.getStatusCounts();
-    const reportCounts = this.reportRepo.getCounts();
-    const completions = this.completionRepo.listValid();
+  }> {
+    const [studentCounts, listingCounts, reportCounts, completions, preModerationEnabled] =
+      await Promise.all([
+        this.userRepo.getStudentCounts(),
+        this.listingRepo.getStatusCounts(),
+        this.reportRepo.getCounts(),
+        this.completionRepo.listValid(),
+        this.listingRepo.getPreModerationEnabled(),
+      ]);
 
     const completionsByType = {
       Sale: completions.filter((c) => c.listingType === 'Sale').length,
@@ -106,83 +112,82 @@ export class AdminService {
         completionsByType,
         completionsByCategory,
       },
-      preModerationEnabled: this.listingRepo.getPreModerationEnabled(),
+      preModerationEnabled,
       completions,
     };
   }
 
-  togglePolicy(actor: AccountProfile, preModerationEnabled: boolean): boolean {
-    const prev = this.listingRepo.getPreModerationEnabled();
-    withTransaction(this.db, () => {
-      this.listingRepo.setPreModerationEnabled(preModerationEnabled);
-      this.auditRepo.append({
-        actorId: actor.id,
-        actorName: actor.name,
-        action: 'POLICY_TOGGLED',
-        targetType: 'policy',
-        targetId: 'pre-moderation',
-        previousState: prev ? 'Pre-Moderation' : 'Post-Moderation',
-        newState: preModerationEnabled ? 'Pre-Moderation' : 'Post-Moderation',
-        reason: 'Updated listing publication moderation policy',
-      });
+  async togglePolicy(
+    actor: AccountProfile,
+    preModerationEnabled: boolean
+  ): Promise<boolean> {
+    const prev = await this.listingRepo.getPreModerationEnabled();
+    await this.listingRepo.setPreModerationEnabled(preModerationEnabled);
+    await this.auditRepo.append({
+      actorId: actor.id,
+      actorName: actor.name,
+      action: 'POLICY_TOGGLED',
+      targetType: 'policy',
+      targetId: 'pre-moderation',
+      previousState: prev ? 'Pre-Moderation' : 'Post-Moderation',
+      newState: preModerationEnabled ? 'Pre-Moderation' : 'Post-Moderation',
+      reason: 'Updated listing publication moderation policy',
     });
     return preModerationEnabled;
   }
 
-  listListings(status?: string): Listing[] {
+  async listListings(status?: string): Promise<Listing[]> {
     return this.listingRepo.findAllForAdmin(status);
   }
 
-  moderateListing(
+  async moderateListing(
     actor: AccountProfile,
     listingId: string,
     input: ModerateListingBody
-  ): Listing {
-    const target = this.listingRepo.findById(listingId);
+  ): Promise<Listing> {
+    const target = await this.listingRepo.findById(listingId);
     if (!target) throw notFound('Listing not found.');
 
-    const updated = withTransaction(this.db, () => {
-      const next = this.listingRepo.updateStatus(
-        listingId,
-        input.decision,
-        input.reason
-      )!;
-      if (input.decision === 'Removed' || input.decision === 'Rejected') {
-        this.requestRepo.cancelOpenByListing(listingId);
-      }
-      this.auditRepo.append({
-        actorId: actor.id,
-        actorName: actor.name,
-        action: `LISTING_${input.decision.toUpperCase()}`,
-        targetType: 'listing',
-        targetId: target.code,
-        previousState: target.status,
-        newState: input.decision,
-        reason: input.reason,
-      });
-      return next;
+    const next = (await this.listingRepo.updateStatus(
+      listingId,
+      input.decision,
+      input.reason
+    ))!;
+    if (input.decision === 'Removed' || input.decision === 'Rejected') {
+      await this.requestRepo.cancelOpenByListing(listingId);
+    }
+
+    await this.auditRepo.append({
+      actorId: actor.id,
+      actorName: actor.name,
+      action: `LISTING_${input.decision.toUpperCase()}`,
+      targetType: 'listing',
+      targetId: target.code,
+      previousState: target.status,
+      newState: input.decision,
+      reason: input.reason,
     });
 
-    this.notifySafe(
+    await this.notifySafe(
       target.ownerId,
       `Listing ${target.code} ${input.decision.toLowerCase()}`,
       `Moderator decision: ${input.reason}`,
       target.id
     );
 
-    return updated;
+    return next;
   }
 
-  listReports(): ModerationReport[] {
+  async listReports(): Promise<ModerationReport[]> {
     return this.reportRepo.findAll();
   }
 
-  resolveReport(
+  async resolveReport(
     actor: AccountProfile,
     reportId: string,
     input: ResolveReportBody
-  ): ModerationReport {
-    const target = this.reportRepo.findById(reportId);
+  ): Promise<ModerationReport> {
+    const target = await this.reportRepo.findById(reportId);
     if (!target) throw notFound('Report not found.');
     if (target.status !== 'Open') {
       throw conflict(
@@ -191,50 +196,48 @@ export class AdminService {
       );
     }
 
-    const updated = withTransaction(this.db, () => {
-      const changed = this.reportRepo.resolveIfOpen(
-        reportId,
-        input.status,
-        input.note,
-        actor.name
+    const changed = await this.reportRepo.resolveIfOpen(
+      reportId,
+      input.status,
+      input.note,
+      actor.name
+    );
+    if (!changed) {
+      throw conflict(
+        'Resolved or dismissed reports are immutable and cannot be overwritten.',
+        'STATE_CONFLICT'
       );
-      if (!changed) {
-        throw conflict(
-          'Resolved or dismissed reports are immutable and cannot be overwritten.',
-          'STATE_CONFLICT'
-        );
-      }
-      this.auditRepo.append({
-        actorId: actor.id,
-        actorName: actor.name,
-        action: `REPORT_${input.status.toUpperCase()}`,
-        targetType: 'report',
-        targetId: target.id,
-        previousState: 'Open',
-        newState: input.status,
-        reason: input.note,
-      });
-      return this.reportRepo.findById(reportId)!;
+    }
+
+    await this.auditRepo.append({
+      actorId: actor.id,
+      actorName: actor.name,
+      action: `REPORT_${input.status.toUpperCase()}`,
+      targetType: 'report',
+      targetId: target.id,
+      previousState: 'Open',
+      newState: input.status,
+      reason: input.note,
     });
 
-    this.notifySafe(
+    await this.notifySafe(
       target.reporterId,
       `Report ${input.status.toLowerCase()} for ${target.listingCode}`,
       `Moderator resolution: ${input.note}`,
       target.listingId
     );
 
-    return updated;
+    return (await this.reportRepo.findById(reportId))!;
   }
 
-  listUsers(
+  async listUsers(
     actor: AccountProfile,
     search?: string,
     revealEmail = false
-  ): AccountProfile[] {
-    const students = this.userRepo.findAllStudents(search);
+  ): Promise<AccountProfile[]> {
+    const students = await this.userRepo.findAllStudents(search);
     if (revealEmail) {
-      this.auditRepo.append({
+      await this.auditRepo.append({
         actorId: actor.id,
         actorName: actor.name,
         action: 'ADMIN_REVEALED_STUDENT_EMAILS',
@@ -249,87 +252,87 @@ export class AdminService {
     });
   }
 
-  updateUserStatus(
+  async updateUserStatus(
     actor: AccountProfile,
     userId: string,
     input: UpdateUserStatusBody
-  ): AccountProfile {
-    const target = this.userRepo.findById(userId);
+  ): Promise<AccountProfile> {
+    const target = await this.userRepo.findById(userId);
     if (!target) throw notFound('User not found.');
     if (target.role === 'admin') {
       throw conflict('Admin account status cannot be modified via student queue.');
     }
 
-    const updated = withTransaction(this.db, () => {
-      const next = this.userRepo.updateVerificationStatus(
-        userId,
-        input.status,
-        input.status === 'Suspended' ? input.reason : null
-      )!;
-      this.auditRepo.append({
-        actorId: actor.id,
-        actorName: actor.name,
-        action: input.status === 'Suspended' ? 'USER_SUSPENDED' : 'USER_VERIFIED',
-        targetType: 'user',
-        targetId: target.name,
-        previousState: target.verificationStatus,
-        newState: input.status,
-        reason: input.reason,
-      });
-      return next;
+    const next = (await this.userRepo.updateVerificationStatus(
+      userId,
+      input.status,
+      input.status === 'Suspended' ? input.reason : null
+    ))!;
+
+    await this.auditRepo.append({
+      actorId: actor.id,
+      actorName: actor.name,
+      action: input.status === 'Suspended' ? 'USER_SUSPENDED' : 'USER_VERIFIED',
+      targetType: 'user',
+      targetId: target.name,
+      previousState: target.verificationStatus,
+      newState: input.status,
+      reason: input.reason,
     });
 
-    this.notifySafe(
+    await this.notifySafe(
       userId,
       `Account status changed to ${input.status}`,
       input.reason
     );
 
-    return toAccountProfile(updated);
+    return toAccountProfile(next);
   }
 
-  addCategory(actor: AccountProfile, name: string): CategoryItem {
-    const existing = this.categoryRepo.findByName(name);
+  async addCategory(actor: AccountProfile, name: string): Promise<CategoryItem> {
+    const existing = await this.categoryRepo.findByName(name);
     if (existing) {
       throw conflict('A category with this name already exists.');
     }
 
-    return withTransaction(this.db, () => {
-      const created = this.categoryRepo.create(name);
-      this.auditRepo.append({
-        actorId: actor.id,
-        actorName: actor.name,
-        action: 'CATEGORY_ADDED',
-        targetType: 'category',
-        targetId: created.name,
-        newState: 'Active',
-        reason: 'Approved campus category added',
-      });
-      return created;
+    const created = await this.categoryRepo.create(name);
+    await this.auditRepo.append({
+      actorId: actor.id,
+      actorName: actor.name,
+      action: 'CATEGORY_ADDED',
+      targetType: 'category',
+      targetId: created.name,
+      newState: 'Active',
+      reason: 'Approved campus category added',
     });
+    return created;
   }
 
-  toggleCategory(actor: AccountProfile, categoryId: string): CategoryItem {
-    const target = this.categoryRepo.findById(categoryId);
+  async toggleCategory(
+    actor: AccountProfile,
+    categoryId: string
+  ): Promise<CategoryItem> {
+    const target = await this.categoryRepo.findById(categoryId);
     if (!target) throw notFound('Category not found.');
 
-    return withTransaction(this.db, () => {
-      const next = this.categoryRepo.setActive(categoryId, !target.active)!;
-      this.auditRepo.append({
-        actorId: actor.id,
-        actorName: actor.name,
-        action: 'CATEGORY_TOGGLED',
-        targetType: 'category',
-        targetId: target.name,
-        previousState: target.active ? 'Active' : 'Disabled',
-        newState: next.active ? 'Active' : 'Disabled',
-        reason: 'Admin updated category availability',
-      });
-      return next;
+    const next = (await this.categoryRepo.setActive(categoryId, !target.active))!;
+    await this.auditRepo.append({
+      actorId: actor.id,
+      actorName: actor.name,
+      action: 'CATEGORY_TOGGLED',
+      targetType: 'category',
+      targetId: target.name,
+      previousState: target.active ? 'Active' : 'Disabled',
+      newState: next.active ? 'Active' : 'Disabled',
+      reason: 'Admin updated category availability',
     });
+    return next;
   }
 
-  listAuditLogs(page = 1, limit = 50): { items: AuditLogEntry[]; total: number } {
+  async listAuditLogs(
+    page = 1,
+    limit = 50
+  ): Promise<{ items: AuditLogEntry[]; total: number }> {
     return this.auditRepo.list(page, limit);
   }
 }

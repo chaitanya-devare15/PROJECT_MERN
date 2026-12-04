@@ -17,10 +17,10 @@
 - **Technology stack:**
   - Frontend: React 19, TypeScript, Vite, Tailwind CSS
   - Backend: Node.js v24, Express 4, TypeScript (`tsx`)
-  - Database: SQLite (`node:sqlite` `DatabaseSync` with WAL mode & ACID transactions)
+  - Database: MongoDB + Mongoose
   - File Storage: Local disk (`/backend/uploads`) with magic-byte & size validation
-- **Backend architecture:** Modular layered architecture (`Routes → Middlewares/Validators → Controllers → Services → Repositories → SQLite`).
-- **Database:** Relational SQLite schema enforcing foreign keys, unique constraints, and transactional state transitions.
+- **Backend architecture:** Modular layered architecture (`Routes → Middlewares/Validators → Controllers → Services → Repositories → Mongoose/MongoDB`).
+- **Database:** MongoDB collections via Mongoose schemas enforcing unique indexes, enums, and atomic single-document preconditions (`findOneAndUpdate`).
 - **Authentication strategy:** Email + password with `scrypt` password hashing, HMAC-SHA256 JWT Bearer tokens (plus `httpOnly` cookie option), OTP verification flow, and dev-only demo persona switcher gated behind `NODE_ENV !== 'production'`.
 - **Authorization strategy:** Server-side RBAC (`student`, `admin`), verification-status gating (`Pending`, `Verified`, `Suspended`), campus-scope isolation, and strict resource ownership checks.
 - **Important integrations:** Local/dev OTP & password-reset token emitter (pluggable adapter for future SMTP/SMS), local disk image storage, structured operational/audit logging.

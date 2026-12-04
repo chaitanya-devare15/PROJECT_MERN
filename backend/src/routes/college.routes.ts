@@ -12,8 +12,8 @@ export function createCollegeRouter(collegeRepo: CollegeRepository): Router {
 
   router.get(
     '/',
-    asyncHandler((_req: Request, res: Response) => {
-      const colleges = collegeRepo.findAllActive();
+    asyncHandler(async (_req: Request, res: Response) => {
+      const colleges = await collegeRepo.findAllActive();
       res.status(200).json({ success: true, data: { colleges } });
     })
   );
@@ -21,9 +21,12 @@ export function createCollegeRouter(collegeRepo: CollegeRepository): Router {
   router.post(
     '/requests',
     validateBody(validateCollegeRequest),
-    asyncHandler((req: Request, res: Response) => {
+    asyncHandler(async (req: Request, res: Response) => {
       const body = req.validatedBody as CollegeRequestBody;
-      const created = collegeRepo.createExpansionRequest(body.institutionName, body.email);
+      const created = await collegeRepo.createExpansionRequest(
+        body.institutionName,
+        body.email
+      );
       res.status(201).json({ success: true, data: created });
     })
   );

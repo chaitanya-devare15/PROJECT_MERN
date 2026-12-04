@@ -1,26 +1,32 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbModels } from '../models/mongoose.js';
 
 export class SavedRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly models: DbModels) {}
 
-  getSavedIds(userId: string): string[] {
-    const rows = this.db
-      .prepare('SELECT listing_id FROM saved_listings WHERE user_id = ? ORDER BY created_at DESC')
-      .all(userId) as Array<{ listing_id: string }>;
-    return rows.map((r) => r.listing_id);
+  async getSavedIds(userId: string): Promise<string[]> {
+    const docs = await this.models.SavedListing.find({ userId })
+      .sort({ createdAt: -1 })
+      .select('listingId')
+      .lean();
+    return docs.map((d) => d.listingId);
   }
 
-  save(userId: string, listingId: string): void {
-    this.db
-      .prepare(
-        'INSERT OR IGNORE INTO saved_listings (user_id, listing_id, created_at) VALUES (?, ?, ?)'
-      )
-      .run(userId, listingId, new Date().toISOString());
+  async save(userId: string, listingId: string): Promise<void> {
+    await this.models.SavedListing.updateOne(
+      { userId, listingId },
+      {
+        $setOnInsert: {
+          _id: `${userId}:${listingId}`,
+          userId,
+          listingId,
+          createdAt: new Date().toISOString(),
+        },
+      },
+      { upsert: true }
+    );
   }
 
-  unsave(userId: string, listingId: string): void {
-    this.db
-      .prepare('DELETE FROM saved_listings WHERE user_id = ? AND listing_id = ?')
-      .run(userId, listingId);
+  async unsave(userId: string, listingId: string): Promise<void> {
+    await this.models.SavedListing.deleteOne({ userId, listingId });
   }
 }

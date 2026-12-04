@@ -1,51 +1,50 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbModels } from '../models/mongoose.js';
 import type { CollegeItem } from '../models/types.js';
 
-interface CollegeRow {
-  id: string;
-  name: string;
-  email_domain: string;
-  active: number;
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 export class CollegeRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly models: DbModels) {}
 
-  findAllActive(): CollegeItem[] {
-    const rows = this.db
-      .prepare('SELECT id, name, email_domain, active FROM colleges WHERE active = 1 ORDER BY name ASC')
-      .all() as unknown as CollegeRow[];
-    return rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      emailDomain: r.email_domain,
-      active: r.active === 1,
+  async findAllActive(): Promise<CollegeItem[]> {
+    const docs = await this.models.College.find({ active: true })
+      .sort({ name: 1 })
+      .lean();
+    return docs.map((d) => ({
+      id: d._id,
+      name: d.name,
+      emailDomain: d.emailDomain,
+      active: d.active,
     }));
   }
 
-  findActiveByName(name: string): CollegeItem | null {
-    const row = this.db
-      .prepare('SELECT id, name, email_domain, active FROM colleges WHERE LOWER(name) = LOWER(?) AND active = 1')
-      .get(name.trim()) as CollegeRow | undefined;
-    if (!row) return null;
+  async findActiveByName(name: string): Promise<CollegeItem | null> {
+    const doc = await this.models.College.findOne({
+      name: new RegExp(`^${escapeRegex(name.trim())}$`, 'i'),
+      active: true,
+    }).lean();
+    if (!doc) return null;
     return {
-      id: row.id,
-      name: row.name,
-      emailDomain: row.email_domain,
-      active: row.active === 1,
+      id: doc._id,
+      name: doc.name,
+      emailDomain: doc.emailDomain,
+      active: doc.active,
     };
   }
 
-  createExpansionRequest(institutionName: string, requesterEmail?: string) {
+  async createExpansionRequest(institutionName: string, requesterEmail?: string) {
     const id = `colreq-${crypto.randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO college_requests (id, institution_name, requester_email, status, created_at)
-         VALUES (?, ?, ?, 'Pending', ?)`
-      )
-      .run(id, institutionName.trim(), requesterEmail?.trim().toLowerCase() || null, now);
+    await this.models.CollegeRequest.create({
+      _id: id,
+      institutionName: institutionName.trim(),
+      requesterEmail: requesterEmail?.trim().toLowerCase() || null,
+      status: 'Pending',
+      createdAt: now,
+    });
     return {
       id,
       institutionName: institutionName.trim(),

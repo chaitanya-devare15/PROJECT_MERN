@@ -15,11 +15,11 @@ export function createSavedRouter(
   router.get(
     '/',
     requireAuth,
-    asyncHandler((req: Request, res: Response) => {
-      const savedIds = savedRepo.getSavedIds(req.user!.id);
-      const listings = listingRepo
-        .findByIds(savedIds)
-        .filter((l) => l.status !== 'Removed');
+    asyncHandler(async (req: Request, res: Response) => {
+      const savedIds = await savedRepo.getSavedIds(req.user!.id);
+      const listings = (await listingRepo.findByIds(savedIds)).filter(
+        (l) => l.status !== 'Removed'
+      );
       res.status(200).json({ success: true, data: { savedIds, listings } });
     })
   );
@@ -27,14 +27,14 @@ export function createSavedRouter(
   router.post(
     '/:listingId',
     requireVerifiedStudent,
-    asyncHandler((req: Request, res: Response) => {
+    asyncHandler(async (req: Request, res: Response) => {
       const listingId = String(req.params.listingId);
-      const listing = listingRepo.findById(listingId);
+      const listing = await listingRepo.findById(listingId);
       if (!listing || listing.status === 'Removed') {
         throw notFound('Listing not found.');
       }
-      savedRepo.save(req.user!.id, listingId);
-      const savedIds = savedRepo.getSavedIds(req.user!.id);
+      await savedRepo.save(req.user!.id, listingId);
+      const savedIds = await savedRepo.getSavedIds(req.user!.id);
       res.status(200).json({ success: true, data: { saved: true, savedIds } });
     })
   );
@@ -42,10 +42,10 @@ export function createSavedRouter(
   router.delete(
     '/:listingId',
     requireVerifiedStudent,
-    asyncHandler((req: Request, res: Response) => {
+    asyncHandler(async (req: Request, res: Response) => {
       const listingId = String(req.params.listingId);
-      savedRepo.unsave(req.user!.id, listingId);
-      const savedIds = savedRepo.getSavedIds(req.user!.id);
+      await savedRepo.unsave(req.user!.id, listingId);
+      const savedIds = await savedRepo.getSavedIds(req.user!.id);
       res.status(200).json({ success: true, data: { saved: false, savedIds } });
     })
   );

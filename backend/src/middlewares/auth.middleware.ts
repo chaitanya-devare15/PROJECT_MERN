@@ -10,7 +10,7 @@ export function createAuthMiddlewares(
   userRepo: UserRepository,
   tokenRepo: TokenRepository
 ) {
-  const resolveToken = (req: Request): void => {
+  const resolveToken = async (req: Request): Promise<void> => {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return;
@@ -22,11 +22,11 @@ export function createAuthMiddlewares(
     if (!payload) {
       throw unauthorized('Invalid or expired session token.');
     }
-    if (tokenRepo.isJwtRevoked(payload.jti)) {
+    if (await tokenRepo.isJwtRevoked(payload.jti)) {
       throw unauthorized('Session has been logged out.');
     }
 
-    const user = userRepo.findById(payload.sub);
+    const user = await userRepo.findById(payload.sub);
     if (!user) {
       throw unauthorized('Account no longer exists.');
     }
@@ -36,18 +36,26 @@ export function createAuthMiddlewares(
     req.tokenExp = payload.exp;
   };
 
-  const optionalAuth: RequestHandler = (req: Request, _res: Response, next: NextFunction) => {
+  const optionalAuth: RequestHandler = async (
+    req: Request,
+    _res: Response,
+    next: NextFunction
+  ) => {
     try {
-      resolveToken(req);
+      await resolveToken(req);
       next();
     } catch (err) {
       next(err);
     }
   };
 
-  const requireAuth: RequestHandler = (req: Request, _res: Response, next: NextFunction) => {
+  const requireAuth: RequestHandler = async (
+    req: Request,
+    _res: Response,
+    next: NextFunction
+  ) => {
     try {
-      resolveToken(req);
+      await resolveToken(req);
       if (!req.user) {
         throw unauthorized('Authentication required.');
       }
@@ -57,13 +65,13 @@ export function createAuthMiddlewares(
     }
   };
 
-  const requireNotSuspended: RequestHandler = (
+  const requireNotSuspended: RequestHandler = async (
     req: Request,
     _res: Response,
     next: NextFunction
   ) => {
     try {
-      if (!req.user) resolveToken(req);
+      if (!req.user) await resolveToken(req);
       if (!req.user) {
         throw unauthorized('Authentication required.');
       }
@@ -79,13 +87,13 @@ export function createAuthMiddlewares(
     }
   };
 
-  const requireVerifiedStudent: RequestHandler = (
+  const requireVerifiedStudent: RequestHandler = async (
     req: Request,
     _res: Response,
     next: NextFunction
   ) => {
     try {
-      if (!req.user) resolveToken(req);
+      if (!req.user) await resolveToken(req);
       if (!req.user) {
         throw unauthorized('Authentication required.');
       }
@@ -107,13 +115,13 @@ export function createAuthMiddlewares(
     }
   };
 
-  const requireAdmin: RequestHandler = (
+  const requireAdmin: RequestHandler = async (
     req: Request,
     _res: Response,
     next: NextFunction
   ) => {
     try {
-      if (!req.user) resolveToken(req);
+      if (!req.user) await resolveToken(req);
       if (!req.user) {
         throw unauthorized('Authentication required.');
       }

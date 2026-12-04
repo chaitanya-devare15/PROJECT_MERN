@@ -1,95 +1,67 @@
-import type { DatabaseSync } from 'node:sqlite';
 import type { InteractionStatus, ListingType } from '../constants/domain.js';
+import type { DbModels, InteractionRequestDoc } from '../models/mongoose.js';
 import type { InteractionRequest } from '../models/types.js';
 
-interface RequestRow {
-  id: string;
-  listing_id: string;
-  listing_code: string;
-  listing_title: string;
-  listing_type: ListingType;
-  listing_image: string;
-  owner_id: string;
-  proposer_id: string;
-  offered_item: string;
-  message: string;
-  proposed_time: string;
-  handover_spot: string;
-  status: InteractionStatus;
-  owner_confirmed: number;
-  proposer_confirmed: number;
-  created_at: string;
-  updated_at: string;
-}
-
-function mapRow(row: RequestRow): InteractionRequest {
+function mapDoc(doc: InteractionRequestDoc): InteractionRequest {
   return {
-    id: row.id,
-    listingId: row.listing_id,
-    listingCode: row.listing_code,
-    listingTitle: row.listing_title,
-    listingType: row.listing_type,
-    listingImage: row.listing_image,
-    ownerId: row.owner_id,
-    proposerId: row.proposer_id,
-    offeredItem: row.offered_item,
-    message: row.message,
-    proposedTime: row.proposed_time,
-    handoverSpot: row.handover_spot,
-    status: row.status,
-    ownerConfirmed: row.owner_confirmed === 1,
-    proposerConfirmed: row.proposer_confirmed === 1,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    id: doc._id,
+    listingId: doc.listingId,
+    listingCode: doc.listingCode,
+    listingTitle: doc.listingTitle,
+    listingType: doc.listingType,
+    listingImage: doc.listingImage,
+    ownerId: doc.ownerId,
+    proposerId: doc.proposerId,
+    offeredItem: doc.offeredItem,
+    message: doc.message,
+    proposedTime: doc.proposedTime,
+    handoverSpot: doc.handoverSpot,
+    status: doc.status,
+    ownerConfirmed: doc.ownerConfirmed,
+    proposerConfirmed: doc.proposerConfirmed,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
   };
 }
 
 export class RequestRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly models: DbModels) {}
 
-  findById(id: string): InteractionRequest | null {
-    const row = this.db
-      .prepare('SELECT * FROM interaction_requests WHERE id = ?')
-      .get(id) as RequestRow | undefined;
-    return row ? mapRow(row) : null;
+  async findById(id: string): Promise<InteractionRequest | null> {
+    const doc = await this.models.InteractionRequest.findById(id).lean();
+    return doc ? mapDoc(doc) : null;
   }
 
-  findForUser(userId: string): InteractionRequest[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM interaction_requests
-         WHERE owner_id = ? OR proposer_id = ?
-         ORDER BY rowid DESC`
-      )
-      .all(userId, userId) as unknown as RequestRow[];
-    return rows.map(mapRow);
+  async findForUser(userId: string): Promise<InteractionRequest[]> {
+    const docs = await this.models.InteractionRequest.find({
+      $or: [{ ownerId: userId }, { proposerId: userId }],
+    })
+      .sort({ createdAt: -1 })
+      .lean();
+    return docs.map(mapDoc);
   }
 
-  findActiveByListingAndProposer(
+  async findActiveByListingAndProposer(
     listingId: string,
     proposerId: string
-  ): InteractionRequest | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM interaction_requests
-         WHERE listing_id = ? AND proposer_id = ? AND status IN ('Requested', 'Accepted')
-         LIMIT 1`
-      )
-      .get(listingId, proposerId) as RequestRow | undefined;
-    return row ? mapRow(row) : null;
+  ): Promise<InteractionRequest | null> {
+    const doc = await this.models.InteractionRequest.findOne({
+      listingId,
+      proposerId,
+      status: { $in: ['Requested', 'Accepted'] },
+    }).lean();
+    return doc ? mapDoc(doc) : null;
   }
 
-  findOpenByListing(listingId: string): InteractionRequest[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM interaction_requests
-         WHERE listing_id = ? AND status IN ('Requested', 'Accepted')`
-      )
-      .all(listingId) as unknown as RequestRow[];
-    return rows.map(mapRow);
+  async findOpenByListing(listingId: string): Promise<InteractionRequest[]> {
+    const docs = await this.models.InteractionRequest.find({
+      listingId,
+      status: { $in: ['Requested', 'Accepted'] },
+    }).lean();
+    return docs.map(mapDoc);
   }
 
-  create(input: {
+  async create(input: {
     id: string;
     listingId: string;
     listingCode: string;
@@ -102,98 +74,110 @@ export class RequestRepository {
     message: string;
     proposedTime: string;
     handoverSpot: string;
-  }): InteractionRequest {
+  }): Promise<InteractionRequest> {
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO interaction_requests (
-          id, listing_id, listing_code, listing_title, listing_type, listing_image,
-          owner_id, proposer_id, offered_item, message, proposed_time, handover_spot,
-          status, owner_confirmed, proposer_confirmed, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Requested', 0, 0, ?, ?)`
-      )
-      .run(
-        input.id,
-        input.listingId,
-        input.listingCode,
-        input.listingTitle,
-        input.listingType,
-        input.listingImage,
-        input.ownerId,
-        input.proposerId,
-        input.offeredItem,
-        input.message,
-        input.proposedTime,
-        input.handoverSpot,
-        now,
-        now
-      );
-    return this.findById(input.id)!;
+    const doc = await this.models.InteractionRequest.create({
+      _id: input.id,
+      listingId: input.listingId,
+      listingCode: input.listingCode,
+      listingTitle: input.listingTitle,
+      listingType: input.listingType,
+      listingImage: input.listingImage,
+      ownerId: input.ownerId,
+      proposerId: input.proposerId,
+      offeredItem: input.offeredItem,
+      message: input.message,
+      proposedTime: input.proposedTime,
+      handoverSpot: input.handoverSpot,
+      status: 'Requested',
+      ownerConfirmed: false,
+      proposerConfirmed: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return mapDoc(doc.toObject());
   }
 
-  acceptRequestAndRejectCompeting(requestId: string, listingId: string): InteractionRequest[] {
+  async acceptRequestAndRejectCompeting(
+    requestId: string,
+    listingId: string
+  ): Promise<InteractionRequest[]> {
     const now = new Date().toISOString();
-    const competing = this.db
-      .prepare(
-        `SELECT * FROM interaction_requests
-         WHERE listing_id = ? AND id != ? AND status = 'Requested'`
-      )
-      .all(listingId, requestId) as unknown as RequestRow[];
+    const competingDocs = await this.models.InteractionRequest.find({
+      listingId,
+      _id: { $ne: requestId },
+      status: 'Requested',
+    }).lean();
 
-    this.db
-      .prepare(
-        `UPDATE interaction_requests SET status = 'Accepted', updated_at = ? WHERE id = ?`
-      )
-      .run(now, requestId);
+    await this.models.InteractionRequest.updateOne(
+      { _id: requestId },
+      { $set: { status: 'Accepted', updatedAt: now } }
+    );
 
-    this.db
-      .prepare(
-        `UPDATE interaction_requests SET status = 'Rejected', updated_at = ?
-         WHERE listing_id = ? AND id != ? AND status = 'Requested'`
-      )
-      .run(now, listingId, requestId);
+    await this.models.InteractionRequest.updateMany(
+      { listingId, _id: { $ne: requestId }, status: 'Requested' },
+      { $set: { status: 'Rejected', updatedAt: now } }
+    );
 
-    return competing.map(mapRow);
+    return competingDocs.map(mapDoc);
   }
 
-  updateStatus(id: string, status: InteractionStatus): InteractionRequest | null {
-    this.db
-      .prepare('UPDATE interaction_requests SET status = ?, updated_at = ? WHERE id = ?')
-      .run(status, new Date().toISOString(), id);
-    return this.findById(id);
+  async updateStatus(
+    id: string,
+    status: InteractionStatus
+  ): Promise<InteractionRequest | null> {
+    const doc = await this.models.InteractionRequest.findByIdAndUpdate(
+      id,
+      { $set: { status, updatedAt: new Date().toISOString() } },
+      { returnDocument: 'after' }
+    ).lean();
+    return doc ? mapDoc(doc) : null;
   }
 
-  cancelOpenByListing(listingId: string): InteractionRequest[] {
-    const open = this.findOpenByListing(listingId);
+  async cancelOpenByListing(listingId: string): Promise<InteractionRequest[]> {
+    const open = await this.findOpenByListing(listingId);
     if (open.length === 0) return [];
-    this.db
-      .prepare(
-        `UPDATE interaction_requests SET status = 'Cancelled', updated_at = ?
-         WHERE listing_id = ? AND status IN ('Requested', 'Accepted')`
-      )
-      .run(new Date().toISOString(), listingId);
+    await this.models.InteractionRequest.updateMany(
+      { listingId, status: { $in: ['Requested', 'Accepted'] } },
+      { $set: { status: 'Cancelled', updatedAt: new Date().toISOString() } }
+    );
     return open;
   }
 
-  updateConfirmation(
+  async confirmSide(
     id: string,
-    ownerConfirmed: boolean,
-    proposerConfirmed: boolean,
-    status: InteractionStatus
-  ): InteractionRequest | null {
-    this.db
-      .prepare(
-        `UPDATE interaction_requests
-         SET owner_confirmed = ?, proposer_confirmed = ?, status = ?, updated_at = ?
-         WHERE id = ?`
-      )
-      .run(
-        ownerConfirmed ? 1 : 0,
-        proposerConfirmed ? 1 : 0,
-        status,
-        new Date().toISOString(),
-        id
-      );
-    return this.findById(id);
+    isOwner: boolean
+  ): Promise<{ updated: InteractionRequest | null; transitionedToCompleted: boolean }> {
+    const now = new Date().toISOString();
+    const field = isOwner ? 'ownerConfirmed' : 'proposerConfirmed';
+    const doc = await this.models.InteractionRequest.findOneAndUpdate(
+      { _id: id, status: 'Accepted' },
+      { $set: { [field]: true, updatedAt: now } },
+      { returnDocument: 'after' }
+    ).lean();
+
+    if (!doc) {
+      return { updated: await this.findById(id), transitionedToCompleted: false };
+    }
+
+    if (doc.ownerConfirmed && doc.proposerConfirmed) {
+      const completedDoc = await this.models.InteractionRequest.findOneAndUpdate(
+        {
+          _id: id,
+          status: 'Accepted',
+          ownerConfirmed: true,
+          proposerConfirmed: true,
+        },
+        { $set: { status: 'Completed', updatedAt: new Date().toISOString() } },
+        { returnDocument: 'after' }
+      ).lean();
+
+      if (completedDoc) {
+        return { updated: mapDoc(completedDoc), transitionedToCompleted: true };
+      }
+      return { updated: await this.findById(id), transitionedToCompleted: false };
+    }
+
+    return { updated: mapDoc(doc), transitionedToCompleted: false };
   }
 }

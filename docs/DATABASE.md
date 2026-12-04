@@ -1,172 +1,62 @@
-# Database Schema & Design (SQLite)
+# Database Schema & Design (MongoDB + Mongoose)
 
-Database engine: SQLite (`node:sqlite` `DatabaseSync`), `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`.
+Database engine: MongoDB via Mongoose (`backend/src/models/mongoose.ts`).
 
-## Entities & Tables
+## Collections & Schemas
+
+All primary keys use string `_id` (`id` in API DTOs) to remain consistent with seeded IDs and REST contracts.
 
 ### 1. `colleges`
-- `id` TEXT PK
-- `name` TEXT UNIQUE NOT NULL
-- `email_domain` TEXT NOT NULL
-- `active` INTEGER NOT NULL DEFAULT 1 (boolean 0/1)
-- `created_at` TEXT NOT NULL
+- `_id`, `name` (unique), `emailDomain`, `active`, `createdAt`
 
-### 2. `college_requests`
-- `id` TEXT PK
-- `institution_name` TEXT NOT NULL
-- `requester_email` TEXT
-- `status` TEXT NOT NULL DEFAULT 'Pending'
-- `created_at` TEXT NOT NULL
+### 2. `collegerequests`
+- `_id`, `institutionName`, `requesterEmail`, `status` (`Pending`), `createdAt`
 
 ### 3. `users`
-- `id` TEXT PK
-- `name` TEXT NOT NULL
-- `email` TEXT UNIQUE NOT NULL (normalized lowercase)
-- `password_hash` TEXT NOT NULL (`scrypt` salt:hash)
-- `college` TEXT NOT NULL
-- `department` TEXT NOT NULL
-- `hostel` TEXT NOT NULL
-- `swaps_count` INTEGER NOT NULL DEFAULT 0
-- `role` TEXT NOT NULL CHECK (role IN ('student','admin'))
-- `verification_status` TEXT NOT NULL CHECK (verification_status IN ('Pending','Verified','Suspended'))
-- `suspension_reason` TEXT
-- `avatar_url` TEXT
-- `initials` TEXT NOT NULL
-- `show_department` INTEGER NOT NULL DEFAULT 1
-- `show_hostel` INTEGER NOT NULL DEFAULT 1
-- `allow_handover_contact` INTEGER NOT NULL DEFAULT 1
-- `created_at` TEXT NOT NULL
-- `updated_at` TEXT NOT NULL
-- Index: `idx_users_college_role` on `(college, role)`
+- `_id`, `name`, `email` (unique, lowercase), `passwordHash`, `college`, `department`, `hostel`, `swapsCount`, `role` (`student|admin`), `verificationStatus` (`Pending|Verified|Suspended`), `suspensionReason`, `avatarUrl`, `initials`, `showDepartment`, `showHostel`, `allowHandoverContact`, `createdAt`, `updatedAt`
+- Indexes: `{ email: 1 }` unique, `{ college: 1, role: 1 }`
 
-### 4. `verification_tokens`
-- `id` TEXT PK
-- `user_id` TEXT NOT NULL FK -> `users(id)` ON DELETE CASCADE
-- `purpose` TEXT NOT NULL CHECK (purpose IN ('verify_affiliation','password_reset'))
-- `token_hash` TEXT NOT NULL (SHA-256 hex)
-- `expires_at` TEXT NOT NULL
-- `used_at` TEXT
-- `created_at` TEXT NOT NULL
-- Index: `idx_vtokens_user_purpose` on `(user_id, purpose)`
+### 4. `verificationtokens`
+- `_id`, `userId`, `purpose` (`verify_affiliation|password_reset`), `tokenHash`, `expiresAt`, `usedAt`, `createdAt`
+- Index: `{ userId: 1, purpose: 1 }`
 
-### 5. `revoked_tokens`
-- `jti` TEXT PK
-- `expires_at` TEXT NOT NULL
+### 5. `revokedtokens`
+- `_id` (`jti`), `expiresAt`
 
 ### 6. `categories`
-- `id` TEXT PK
-- `name` TEXT UNIQUE NOT NULL
-- `active` INTEGER NOT NULL DEFAULT 1
-- `created_at` TEXT NOT NULL
+- `_id`, `name` (unique), `active`, `createdAt`
 
-### 7. `app_policies`
-- `key` TEXT PK
-- `value` TEXT NOT NULL
-- `updated_at` TEXT NOT NULL
-(Stores `pre_moderation_enabled`: `'true'|'false'`)
+### 7. `apppolicies`
+- `_id` (`pre_moderation_enabled`), `value` (`'true'|'false'`), `updatedAt`
 
 ### 8. `listings`
-- `id` TEXT PK
-- `code` TEXT UNIQUE NOT NULL (e.g. `#RL-4082`)
-- `title` TEXT NOT NULL
-- `category` TEXT NOT NULL
-- `type` TEXT NOT NULL CHECK (type IN ('Sale','Exchange','Donation'))
-- `status` TEXT NOT NULL CHECK (status IN ('Draft','Pending Moderation','Active','Reserved','Completed','Rejected','Removed'))
-- `price_inr` INTEGER CHECK (price_inr IS NULL OR price_inr > 0)
-- `exchange_for` TEXT NOT NULL
-- `condition` TEXT NOT NULL CHECK (condition IN ('Like New','Good · Clean','Well Used'))
-- `campus_scope` TEXT NOT NULL
-- `notes` TEXT NOT NULL
-- `image_url` TEXT NOT NULL
-- `image_alt` TEXT NOT NULL
-- `owner_id` TEXT NOT NULL FK -> `users(id)`
-- `handover_spot` TEXT NOT NULL
-- `handover_guidance` TEXT NOT NULL
-- `moderation_reason` TEXT
-- `created_at_ms` INTEGER NOT NULL
-- `updated_at` TEXT NOT NULL
-- Indexes:
-  - `idx_listings_campus_status` on `(campus_scope, status, created_at_ms DESC)`
-  - `idx_listings_owner` on `(owner_id, status)`
+- `_id`, `code` (unique), `title`, `category`, `type` (`Sale|Exchange|Donation`), `status` (`Draft|Pending Moderation|Active|Reserved|Completed|Rejected|Removed`), `priceInr`, `exchangeFor`, `condition`, `campusScope`, `notes`, `imageUrl`, `imageAlt`, `ownerId`, `handoverSpot`, `handoverGuidance`, `moderationReason`, `createdAtMs`, `updatedAt`
+- Indexes: `{ campusScope: 1, status: 1, createdAtMs: -1 }`, `{ ownerId: 1, status: 1 }`
 
-### 9. `saved_listings` (Wishlist)
-- `user_id` TEXT NOT NULL FK -> `users(id)` ON DELETE CASCADE
-- `listing_id` TEXT NOT NULL FK -> `listings(id)` ON DELETE CASCADE
-- `created_at` TEXT NOT NULL
-- PRIMARY KEY `(user_id, listing_id)`
+### 9. `savedlistings`
+- `_id`, `userId`, `listingId`, `createdAt`
+- Index: `{ userId: 1, listingId: 1 }` unique
 
-### 10. `interaction_requests`
-- `id` TEXT PK
-- `listing_id` TEXT NOT NULL FK -> `listings(id)`
-- `listing_code` TEXT NOT NULL
-- `listing_title` TEXT NOT NULL
-- `listing_type` TEXT NOT NULL CHECK (listing_type IN ('Sale','Exchange','Donation'))
-- `listing_image` TEXT NOT NULL
-- `owner_id` TEXT NOT NULL FK -> `users(id)`
-- `proposer_id` TEXT NOT NULL FK -> `users(id)`
-- `offered_item` TEXT NOT NULL
-- `message` TEXT NOT NULL
-- `proposed_time` TEXT NOT NULL
-- `handover_spot` TEXT NOT NULL
-- `status` TEXT NOT NULL CHECK (status IN ('Requested','Accepted','Rejected','Cancelled','Completed'))
-- `owner_confirmed` INTEGER NOT NULL DEFAULT 0
-- `proposer_confirmed` INTEGER NOT NULL DEFAULT 0
-- `created_at` TEXT NOT NULL
-- `updated_at` TEXT NOT NULL
-- Indexes:
-  - `idx_requests_listing_status` on `(listing_id, status)`
-  - `idx_requests_participants` on `(owner_id, proposer_id)`
+### 10. `interactionrequests`
+- `_id`, `listingId`, `listingCode`, `listingTitle`, `listingType`, `listingImage`, `ownerId`, `proposerId`, `offeredItem`, `message`, `proposedTime`, `handoverSpot`, `status` (`Requested|Accepted|Rejected|Cancelled|Completed`), `ownerConfirmed`, `proposerConfirmed`, `createdAt`, `updatedAt`
+- Indexes: `{ listingId: 1, status: 1 }`, `{ ownerId: 1, proposerId: 1 }`
 
-### 11. `completion_records`
-- `id` TEXT PK
-- `listing_id` TEXT UNIQUE NOT NULL FK -> `listings(id)` (enforces 1 canonical completion per listing!)
-- `listing_code` TEXT NOT NULL
-- `listing_type` TEXT NOT NULL CHECK (listing_type IN ('Sale','Exchange','Donation'))
-- `category` TEXT NOT NULL
-- `owner_id` TEXT NOT NULL FK -> `users(id)`
-- `recipient_id` TEXT NOT NULL FK -> `users(id)`
-- `excluded_from_kpis` INTEGER NOT NULL DEFAULT 0
-- `completed_at` TEXT NOT NULL
-- `month_key` TEXT NOT NULL (`YYYY-MM`)
+### 11. `completionrecords`
+- `_id`, `listingId` (unique — enforces 1 canonical completion per listing), `listingCode`, `listingType`, `category`, `ownerId`, `recipientId`, `excludedFromKpis`, `completedAt`, `monthKey`
 
 ### 12. `notifications`
-- `id` TEXT PK
-- `user_id` TEXT NOT NULL FK -> `users(id)` ON DELETE CASCADE
-- `title` TEXT NOT NULL
-- `body` TEXT NOT NULL
-- `listing_id` TEXT
-- `read` INTEGER NOT NULL DEFAULT 0
-- `created_at` TEXT NOT NULL
-- Index: `idx_notifications_user_read` on `(user_id, read, created_at DESC)`
+- `_id`, `userId`, `title`, `body`, `listingId`, `read`, `createdAt`
+- Index: `{ userId: 1, read: 1 }`
 
 ### 13. `reports`
-- `id` TEXT PK
-- `listing_id` TEXT NOT NULL FK -> `listings(id)`
-- `listing_code` TEXT NOT NULL
-- `listing_title` TEXT NOT NULL
-- `reporter_id` TEXT NOT NULL FK -> `users(id)`
-- `reason` TEXT NOT NULL
-- `details` TEXT NOT NULL DEFAULT ''
-- `status` TEXT NOT NULL CHECK (status IN ('Open','Resolved','Dismissed'))
-- `resolution_note` TEXT
-- `resolved_by` TEXT
-- `created_at` TEXT NOT NULL
-- `updated_at` TEXT NOT NULL
-- UNIQUE `(listing_id, reporter_id)`
+- `_id`, `listingId`, `listingCode`, `listingTitle`, `reporterId`, `reason`, `details`, `status` (`Open|Resolved|Dismissed`), `resolutionNote`, `resolvedBy`, `createdAt`, `updatedAt`
+- Index: `{ listingId: 1, reporterId: 1 }` unique
 
-### 14. `audit_logs` (Append-Only)
-- `id` TEXT PK
-- `actor_id` TEXT NOT NULL
-- `actor_name` TEXT NOT NULL
-- `action` TEXT NOT NULL
-- `target_type` TEXT NOT NULL CHECK (target_type IN ('listing','user','report','category','policy','auth'))
-- `target_id` TEXT NOT NULL
-- `previous_state` TEXT
-- `new_state` TEXT
-- `reason` TEXT NOT NULL
-- `timestamp` TEXT NOT NULL
-- SQLite `BEFORE UPDATE` and `BEFORE DELETE` triggers raise `ABORT` so audit logs are strictly append-only.
+### 14. `auditlogs` (Append-Only)
+- `_id`, `actorId`, `actorName`, `action`, `targetType`, `targetId`, `previousState`, `newState`, `reason`, `timestamp`, `createdAtMs`
+- Mongoose `pre` hooks reject `updateOne`, `updateMany`, `findOneAndUpdate`, `deleteOne`, `deleteMany`, and `findOneAndDelete`.
 
-## Soft Deletion & Audit Strategy
-- Listings use soft deletion (`status = 'Removed'`) so foreign keys in requests, reports, and completion records remain intact.
-- Audit log records cannot be updated or deleted at the database trigger level.
+## Concurrency & Integrity Strategy
+- **Reservation conflict guard:** `Listing.findOneAndUpdate({ _id, status: 'Active' }, { $set: { status: 'Reserved' } })` guarantees atomic single-winner reservation on both standalone MongoDB and Atlas replica sets.
+- **Canonical completion:** Unique index on `completionrecords.listingId` + atomic `confirmSide` precondition prevents duplicate completions.
+- **Soft deletion:** Listings transition to `status: 'Removed'` to retain audit & interaction history.

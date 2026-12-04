@@ -1,51 +1,49 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbModels } from '../models/mongoose.js';
 import type { CategoryItem } from '../models/types.js';
 
-interface CategoryRow {
-  id: string;
-  name: string;
-  active: number;
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 export class CategoryRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly models: DbModels) {}
 
-  findAll(includeInactive = false): CategoryItem[] {
-    const sql = includeInactive
-      ? 'SELECT id, name, active FROM categories ORDER BY rowid ASC'
-      : 'SELECT id, name, active FROM categories WHERE active = 1 ORDER BY rowid ASC';
-    const rows = this.db.prepare(sql).all() as unknown as CategoryRow[];
-    return rows.map((r) => ({ id: r.id, name: r.name, active: r.active === 1 }));
+  async findAll(includeInactive = false): Promise<CategoryItem[]> {
+    const filter = includeInactive ? {} : { active: true };
+    const docs = await this.models.Category.find(filter).sort({ createdAt: 1 }).lean();
+    return docs.map((d) => ({ id: d._id, name: d.name, active: d.active }));
   }
 
-  findById(id: string): CategoryItem | null {
-    const row = this.db
-      .prepare('SELECT id, name, active FROM categories WHERE id = ?')
-      .get(id) as CategoryRow | undefined;
-    return row ? { id: row.id, name: row.name, active: row.active === 1 } : null;
+  async findById(id: string): Promise<CategoryItem | null> {
+    const doc = await this.models.Category.findById(id).lean();
+    return doc ? { id: doc._id, name: doc.name, active: doc.active } : null;
   }
 
-  findByName(name: string): CategoryItem | null {
-    const row = this.db
-      .prepare('SELECT id, name, active FROM categories WHERE LOWER(name) = LOWER(?)')
-      .get(name.trim()) as CategoryRow | undefined;
-    return row ? { id: row.id, name: row.name, active: row.active === 1 } : null;
+  async findByName(name: string): Promise<CategoryItem | null> {
+    const doc = await this.models.Category.findOne({
+      name: new RegExp(`^${escapeRegex(name.trim())}$`, 'i'),
+    }).lean();
+    return doc ? { id: doc._id, name: doc.name, active: doc.active } : null;
   }
 
-  create(name: string): CategoryItem {
+  async create(name: string): Promise<CategoryItem> {
     const id = `cat-${Date.now()}-${crypto.randomUUID().slice(0, 4)}`;
-    const now = new Date().toISOString();
-    this.db
-      .prepare('INSERT INTO categories (id, name, active, created_at) VALUES (?, ?, 1, ?)')
-      .run(id, name.trim(), now);
-    return { id, name: name.trim(), active: true };
+    const doc = await this.models.Category.create({
+      _id: id,
+      name: name.trim(),
+      active: true,
+      createdAt: new Date().toISOString(),
+    });
+    return { id: doc._id, name: doc.name, active: doc.active };
   }
 
-  setActive(id: string, active: boolean): CategoryItem | null {
-    this.db
-      .prepare('UPDATE categories SET active = ? WHERE id = ?')
-      .run(active ? 1 : 0, id);
-    return this.findById(id);
+  async setActive(id: string, active: boolean): Promise<CategoryItem | null> {
+    const doc = await this.models.Category.findByIdAndUpdate(
+      id,
+      { $set: { active } },
+      { returnDocument: 'after' }
+    ).lean();
+    return doc ? { id: doc._id, name: doc.name, active: doc.active } : null;
   }
 }

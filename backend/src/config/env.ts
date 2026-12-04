@@ -12,7 +12,7 @@ export interface AppConfig {
   jwtSecret: string;
   jwtExpiresInSeconds: number;
   corsOrigin: string;
-  dbPath: string;
+  mongoUri: string;
   uploadDir: string;
   maxUploadBytes: number;
   seedDemoData: boolean;
@@ -21,6 +21,7 @@ export interface AppConfig {
 }
 
 const DEV_FALLBACK_SECRET = 'reloop-dev-only-jwt-secret-change-in-production-32chars';
+const DEV_FALLBACK_MONGO = 'mongodb://127.0.0.1:27017/reloop';
 
 export function loadEnv(overrides: Partial<NodeJS.ProcessEnv> = {}): AppConfig {
   const env = { ...process.env, ...overrides };
@@ -32,6 +33,14 @@ export function loadEnv(overrides: Partial<NodeJS.ProcessEnv> = {}): AppConfig {
   if (nodeEnv === 'production' && jwtSecret.length < 32) {
     throw new Error(
       'JWT_SECRET must be explicitly set and at least 32 characters in production.'
+    );
+  }
+
+  const rawMongoUri = (env.MONGODB_URI || env.MONGO_URI || '').trim();
+  const mongoUri = rawMongoUri || (nodeEnv === 'production' ? '' : DEV_FALLBACK_MONGO);
+  if (nodeEnv === 'production' && !mongoUri) {
+    throw new Error(
+      'MONGODB_URI must be explicitly set in production (e.g. MongoDB Atlas URI).'
     );
   }
 
@@ -48,7 +57,7 @@ export function loadEnv(overrides: Partial<NodeJS.ProcessEnv> = {}): AppConfig {
         ? jwtExpiresInSeconds
         : 604800,
     corsOrigin: env.CORS_ORIGIN || 'http://localhost:3000',
-    dbPath: env.DB_PATH || path.resolve(process.cwd(), 'backend', 'data', 'reloop.sqlite'),
+    mongoUri,
     uploadDir: env.UPLOAD_DIR || path.resolve(process.cwd(), 'backend', 'uploads'),
     maxUploadBytes:
       Number.isFinite(maxUploadBytes) && maxUploadBytes > 0

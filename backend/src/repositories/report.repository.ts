@@ -1,70 +1,51 @@
-import type { DatabaseSync } from 'node:sqlite';
-import type { ReportStatus } from '../constants/domain.js';
+import type { DbModels, ReportDoc } from '../models/mongoose.js';
 import type { ModerationReport } from '../models/types.js';
 
-interface ReportRow {
-  id: string;
-  listing_id: string;
-  listing_code: string;
-  listing_title: string;
-  reporter_id: string;
-  reason: string;
-  details: string;
-  status: ReportStatus;
-  resolution_note: string | null;
-  resolved_by: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-function mapRow(row: ReportRow): ModerationReport {
+function mapDoc(doc: ReportDoc): ModerationReport {
   return {
-    id: row.id,
-    listingId: row.listing_id,
-    listingCode: row.listing_code,
-    listingTitle: row.listing_title,
-    reporterId: row.reporter_id,
-    reason: row.reason,
-    details: row.details,
-    status: row.status,
-    ...(row.resolution_note ? { resolutionNote: row.resolution_note } : {}),
-    ...(row.resolved_by ? { resolvedBy: row.resolved_by } : {}),
-    createdAt: row.created_at,
+    id: doc._id,
+    listingId: doc.listingId,
+    listingCode: doc.listingCode,
+    listingTitle: doc.listingTitle,
+    reporterId: doc.reporterId,
+    reason: doc.reason,
+    details: doc.details,
+    status: doc.status,
+    ...(doc.resolutionNote ? { resolutionNote: doc.resolutionNote } : {}),
+    ...(doc.resolvedBy ? { resolvedBy: doc.resolvedBy } : {}),
+    createdAt: doc.createdAt,
   };
 }
 
 export class ReportRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly models: DbModels) {}
 
-  findById(id: string): ModerationReport | null {
-    const row = this.db
-      .prepare('SELECT * FROM reports WHERE id = ?')
-      .get(id) as ReportRow | undefined;
-    return row ? mapRow(row) : null;
+  async findById(id: string): Promise<ModerationReport | null> {
+    const doc = await this.models.Report.findById(id).lean();
+    return doc ? mapDoc(doc) : null;
   }
 
-  findByListingAndReporter(listingId: string, reporterId: string): ModerationReport | null {
-    const row = this.db
-      .prepare('SELECT * FROM reports WHERE listing_id = ? AND reporter_id = ?')
-      .get(listingId, reporterId) as ReportRow | undefined;
-    return row ? mapRow(row) : null;
+  async findByListingAndReporter(
+    listingId: string,
+    reporterId: string
+  ): Promise<ModerationReport | null> {
+    const doc = await this.models.Report.findOne({ listingId, reporterId }).lean();
+    return doc ? mapDoc(doc) : null;
   }
 
-  findByReporter(reporterId: string): ModerationReport[] {
-    const rows = this.db
-      .prepare('SELECT * FROM reports WHERE reporter_id = ? ORDER BY rowid DESC')
-      .all(reporterId) as unknown as ReportRow[];
-    return rows.map(mapRow);
+  async findByReporter(reporterId: string): Promise<ModerationReport[]> {
+    const docs = await this.models.Report.find({ reporterId })
+      .sort({ createdAt: -1 })
+      .lean();
+    return docs.map(mapDoc);
   }
 
-  findAll(): ModerationReport[] {
-    const rows = this.db
-      .prepare('SELECT * FROM reports ORDER BY rowid DESC')
-      .all() as unknown as ReportRow[];
-    return rows.map(mapRow);
+  async findAll(): Promise<ModerationReport[]> {
+    const docs = await this.models.Report.find().sort({ createdAt: -1 }).lean();
+    return docs.map(mapDoc);
   }
 
-  create(input: {
+  async create(input: {
     id: string;
     listingId: string;
     listingCode: string;
@@ -72,54 +53,51 @@ export class ReportRepository {
     reporterId: string;
     reason: string;
     details: string;
-  }): ModerationReport {
+  }): Promise<ModerationReport> {
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO reports (
-          id, listing_id, listing_code, listing_title, reporter_id, reason, details,
-          status, resolution_note, resolved_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Open', NULL, NULL, ?, ?)`
-      )
-      .run(
-        input.id,
-        input.listingId,
-        input.listingCode,
-        input.listingTitle,
-        input.reporterId,
-        input.reason,
-        input.details,
-        now,
-        now
-      );
-    return this.findById(input.id)!;
+    const doc = await this.models.Report.create({
+      _id: input.id,
+      listingId: input.listingId,
+      listingCode: input.listingCode,
+      listingTitle: input.listingTitle,
+      reporterId: input.reporterId,
+      reason: input.reason,
+      details: input.details,
+      status: 'Open',
+      resolutionNote: null,
+      resolvedBy: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return mapDoc(doc.toObject());
   }
 
-  resolveIfOpen(
+  async resolveIfOpen(
     id: string,
     status: 'Resolved' | 'Dismissed',
     resolutionNote: string,
     resolvedBy: string
-  ): boolean {
-    const result = this.db
-      .prepare(
-        `UPDATE reports
-         SET status = ?, resolution_note = ?, resolved_by = ?, updated_at = ?
-         WHERE id = ? AND status = 'Open'`
-      )
-      .run(status, resolutionNote, resolvedBy, new Date().toISOString(), id);
-    return Number(result.changes) === 1;
+  ): Promise<boolean> {
+    const doc = await this.models.Report.findOneAndUpdate(
+      { _id: id, status: 'Open' },
+      {
+        $set: {
+          status,
+          resolutionNote,
+          resolvedBy,
+          updatedAt: new Date().toISOString(),
+        },
+      },
+      { returnDocument: 'after' }
+    ).lean();
+    return Boolean(doc);
   }
 
-  getCounts(): { open: number; total: number } {
-    const row = this.db
-      .prepare(
-        `SELECT
-          COUNT(*) AS total,
-          SUM(CASE WHEN status = 'Open' THEN 1 ELSE 0 END) AS openCount
-         FROM reports`
-      )
-      .get() as { total: number; openCount: number | null };
-    return { total: row.total || 0, open: row.openCount || 0 };
+  async getCounts(): Promise<{ open: number; total: number }> {
+    const [total, open] = await Promise.all([
+      this.models.Report.countDocuments(),
+      this.models.Report.countDocuments({ status: 'Open' }),
+    ]);
+    return { total, open };
   }
 }

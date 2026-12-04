@@ -1,82 +1,68 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbModels, NotificationDoc } from '../models/mongoose.js';
 import type { InAppNotification } from '../models/types.js';
 
-interface NotificationRow {
-  id: string;
-  user_id: string;
-  title: string;
-  body: string;
-  listing_id: string | null;
-  read: number;
-  created_at: string;
-}
-
-function mapRow(row: NotificationRow): InAppNotification {
+function mapDoc(doc: NotificationDoc): InAppNotification {
   return {
-    id: row.id,
-    userId: row.user_id,
-    title: row.title,
-    body: row.body,
-    ...(row.listing_id ? { listingId: row.listing_id } : {}),
-    read: row.read === 1,
-    createdAt: row.created_at,
+    id: doc._id,
+    userId: doc.userId,
+    title: doc.title,
+    body: doc.body,
+    ...(doc.listingId ? { listingId: doc.listingId } : {}),
+    read: doc.read,
+    createdAt: doc.createdAt,
   };
 }
 
 export class NotificationRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly models: DbModels) {}
 
-  create(input: {
+  async create(input: {
     userId: string;
     title: string;
     body: string;
     listingId?: string;
-  }): InAppNotification {
+  }): Promise<InAppNotification> {
     const id = `notif-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`;
     const createdAt = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO notifications (id, user_id, title, body, listing_id, read, created_at)
-         VALUES (?, ?, ?, ?, ?, 0, ?)`
-      )
-      .run(id, input.userId, input.title, input.body, input.listingId ?? null, createdAt);
-    return {
-      id,
+    const doc = await this.models.Notification.create({
+      _id: id,
       userId: input.userId,
       title: input.title,
       body: input.body,
-      ...(input.listingId ? { listingId: input.listingId } : {}),
+      listingId: input.listingId ?? null,
       read: false,
       createdAt,
-    };
+    });
+    return mapDoc(doc.toObject());
   }
 
-  listForUser(userId: string): InAppNotification[] {
-    const rows = this.db
-      .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY rowid DESC')
-      .all(userId) as unknown as NotificationRow[];
-    return rows.map(mapRow);
+  async listForUser(userId: string): Promise<InAppNotification[]> {
+    const docs = await this.models.Notification.find({ userId })
+      .sort({ createdAt: -1 })
+      .lean();
+    return docs.map(mapDoc);
   }
 
-  findById(id: string): InAppNotification | null {
-    const row = this.db
-      .prepare('SELECT * FROM notifications WHERE id = ?')
-      .get(id) as NotificationRow | undefined;
-    return row ? mapRow(row) : null;
+  async findById(id: string): Promise<InAppNotification | null> {
+    const doc = await this.models.Notification.findById(id).lean();
+    return doc ? mapDoc(doc) : null;
   }
 
-  markRead(id: string, userId: string): InAppNotification | null {
-    this.db
-      .prepare('UPDATE notifications SET read = 1 WHERE id = ? AND user_id = ?')
-      .run(id, userId);
-    return this.findById(id);
+  async markRead(id: string, userId: string): Promise<InAppNotification | null> {
+    const doc = await this.models.Notification.findOneAndUpdate(
+      { _id: id, userId },
+      { $set: { read: true } },
+      { returnDocument: 'after' }
+    ).lean();
+    return doc ? mapDoc(doc) : null;
   }
 
-  markAllRead(userId: string): number {
-    const result = this.db
-      .prepare('UPDATE notifications SET read = 1 WHERE user_id = ? AND read = 0')
-      .run(userId);
-    return Number(result.changes);
+  async markAllRead(userId: string): Promise<number> {
+    const res = await this.models.Notification.updateMany(
+      { userId, read: false },
+      { $set: { read: true } }
+    );
+    return res.modifiedCount;
   }
 }

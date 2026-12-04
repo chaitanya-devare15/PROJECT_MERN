@@ -1,5 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
 import type { UserRole, VerificationStatus } from '../constants/domain.js';
+import type { DbModels, UserDoc } from '../models/mongoose.js';
 import type {
   AccountProfile,
   PublicOwnerProfile,
@@ -7,49 +7,32 @@ import type {
   UserEntity,
 } from '../models/types.js';
 
-interface UserRow {
-  id: string;
-  name: string;
-  email: string;
-  password_hash: string;
-  college: string;
-  department: string;
-  hostel: string;
-  swaps_count: number;
-  role: UserRole;
-  verification_status: VerificationStatus;
-  suspension_reason: string | null;
-  avatar_url: string | null;
-  initials: string;
-  show_department: number;
-  show_hostel: number;
-  allow_handover_contact: number;
-  created_at: string;
-  updated_at: string;
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function mapRowToUserEntity(row: UserRow): UserEntity {
+export function mapDocToUserEntity(doc: UserDoc): UserEntity {
   return {
-    id: row.id,
-    name: row.name,
-    email: row.email,
-    passwordHash: row.password_hash,
-    college: row.college,
-    department: row.department,
-    hostel: row.hostel,
-    swapsCount: row.swaps_count,
-    role: row.role,
-    verificationStatus: row.verification_status,
-    ...(row.suspension_reason ? { suspensionReason: row.suspension_reason } : {}),
-    ...(row.avatar_url ? { avatarUrl: row.avatar_url } : {}),
-    initials: row.initials,
+    id: doc._id,
+    name: doc.name,
+    email: doc.email,
+    passwordHash: doc.passwordHash,
+    college: doc.college,
+    department: doc.department,
+    hostel: doc.hostel,
+    swapsCount: doc.swapsCount,
+    role: doc.role,
+    verificationStatus: doc.verificationStatus,
+    ...(doc.suspensionReason ? { suspensionReason: doc.suspensionReason } : {}),
+    ...(doc.avatarUrl ? { avatarUrl: doc.avatarUrl } : {}),
+    initials: doc.initials,
     privacy: {
-      showDepartment: row.show_department === 1,
-      showHostel: row.show_hostel === 1,
-      allowHandoverContact: row.allow_handover_contact === 1,
+      showDepartment: doc.showDepartment,
+      showHostel: doc.showHostel,
+      allowHandoverContact: doc.allowHandoverContact,
     },
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
   };
 }
 
@@ -75,53 +58,45 @@ export function toPublicOwnerProfile(user: AccountProfile): PublicOwnerProfile {
 }
 
 export class UserRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly models: DbModels) {}
 
-  findById(id: string): UserEntity | null {
-    const row = this.db
-      .prepare('SELECT * FROM users WHERE id = ?')
-      .get(id) as UserRow | undefined;
-    return row ? mapRowToUserEntity(row) : null;
+  async findById(id: string): Promise<UserEntity | null> {
+    const doc = await this.models.User.findById(id).lean();
+    return doc ? mapDocToUserEntity(doc) : null;
   }
 
-  findByEmail(email: string): UserEntity | null {
-    const row = this.db
-      .prepare('SELECT * FROM users WHERE email = ?')
-      .get(email.trim().toLowerCase()) as UserRow | undefined;
-    return row ? mapRowToUserEntity(row) : null;
+  async findByEmail(email: string): Promise<UserEntity | null> {
+    const doc = await this.models.User.findOne({
+      email: email.trim().toLowerCase(),
+    }).lean();
+    return doc ? mapDocToUserEntity(doc) : null;
   }
 
-  findAllStudents(search?: string): UserEntity[] {
-    const q = search?.trim().toLowerCase();
-    const rows = q
-      ? (this.db
-          .prepare(
-            `SELECT * FROM users WHERE role = 'student'
-             AND (LOWER(name) LIKE ? OR LOWER(department) LIKE ? OR LOWER(verification_status) LIKE ?)
-             ORDER BY created_at DESC`
-          )
-          .all(`%${q}%`, `%${q}%`, `%${q}%`) as unknown as UserRow[])
-      : (this.db
-          .prepare(`SELECT * FROM users WHERE role = 'student' ORDER BY created_at DESC`)
-          .all() as unknown as UserRow[]);
-    return rows.map(mapRowToUserEntity);
+  async findAllStudents(search?: string): Promise<UserEntity[]> {
+    const q = search?.trim();
+    const filter: Record<string, unknown> = { role: 'student' };
+    if (q) {
+      const rx = new RegExp(escapeRegex(q), 'i');
+      filter.$or = [{ name: rx }, { department: rx }, { verificationStatus: rx }];
+    }
+    const docs = await this.models.User.find(filter)
+      .sort({ createdAt: -1 })
+      .lean();
+    return docs.map(mapDocToUserEntity);
   }
 
-  findByIds(ids: string[]): Map<string, UserEntity> {
+  async findByIds(ids: string[]): Promise<Map<string, UserEntity>> {
     const map = new Map<string, UserEntity>();
     if (ids.length === 0) return map;
     const unique = Array.from(new Set(ids));
-    const placeholders = unique.map(() => '?').join(',');
-    const rows = this.db
-      .prepare(`SELECT * FROM users WHERE id IN (${placeholders})`)
-      .all(...unique) as unknown as UserRow[];
-    for (const row of rows) {
-      map.set(row.id, mapRowToUserEntity(row));
+    const docs = await this.models.User.find({ _id: { $in: unique } }).lean();
+    for (const doc of docs) {
+      map.set(doc._id, mapDocToUserEntity(doc));
     }
     return map;
   }
 
-  create(input: {
+  async create(input: {
     id: string;
     name: string;
     email: string;
@@ -132,34 +107,32 @@ export class UserRepository {
     role: UserRole;
     verificationStatus: VerificationStatus;
     initials: string;
-  }): UserEntity {
+  }): Promise<UserEntity> {
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO users (
-          id, name, email, password_hash, college, department, hostel, swaps_count,
-          role, verification_status, suspension_reason, avatar_url, initials,
-          show_department, show_hostel, allow_handover_contact, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, NULL, ?, 1, 1, 1, ?, ?)`
-      )
-      .run(
-        input.id,
-        input.name,
-        input.email.trim().toLowerCase(),
-        input.passwordHash,
-        input.college,
-        input.department,
-        input.hostel,
-        input.role,
-        input.verificationStatus,
-        input.initials,
-        now,
-        now
-      );
-    return this.findById(input.id)!;
+    const doc = await this.models.User.create({
+      _id: input.id,
+      name: input.name,
+      email: input.email.trim().toLowerCase(),
+      passwordHash: input.passwordHash,
+      college: input.college,
+      department: input.department,
+      hostel: input.hostel,
+      swapsCount: 0,
+      role: input.role,
+      verificationStatus: input.verificationStatus,
+      suspensionReason: null,
+      avatarUrl: null,
+      initials: input.initials,
+      showDepartment: true,
+      showHostel: true,
+      allowHandoverContact: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return mapDocToUserEntity(doc.toObject());
   }
 
-  updateProfile(
+  async updateProfile(
     id: string,
     updates: {
       name: string;
@@ -168,64 +141,67 @@ export class UserRepository {
       initials: string;
       privacy: StudentPrivacy;
     }
-  ): UserEntity | null {
-    const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE users SET
-          name = ?, department = ?, hostel = ?, initials = ?,
-          show_department = ?, show_hostel = ?, allow_handover_contact = ?,
-          updated_at = ?
-         WHERE id = ?`
-      )
-      .run(
-        updates.name,
-        updates.department,
-        updates.hostel,
-        updates.initials,
-        updates.privacy.showDepartment ? 1 : 0,
-        updates.privacy.showHostel ? 1 : 0,
-        updates.privacy.allowHandoverContact ? 1 : 0,
-        now,
-        id
-      );
-    return this.findById(id);
+  ): Promise<UserEntity | null> {
+    const doc = await this.models.User.findByIdAndUpdate(
+      id,
+      {
+        $set: {
+          name: updates.name,
+          department: updates.department,
+          hostel: updates.hostel,
+          initials: updates.initials,
+          showDepartment: updates.privacy.showDepartment,
+          showHostel: updates.privacy.showHostel,
+          allowHandoverContact: updates.privacy.allowHandoverContact,
+          updatedAt: new Date().toISOString(),
+        },
+      },
+      { returnDocument: 'after' }
+    ).lean();
+    return doc ? mapDocToUserEntity(doc) : null;
   }
 
-  updatePasswordHash(id: string, passwordHash: string): void {
-    this.db
-      .prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
-      .run(passwordHash, new Date().toISOString(), id);
+  async updatePasswordHash(id: string, passwordHash: string): Promise<void> {
+    await this.models.User.updateOne(
+      { _id: id },
+      { $set: { passwordHash, updatedAt: new Date().toISOString() } }
+    );
   }
 
-  updateVerificationStatus(
+  async updateVerificationStatus(
     id: string,
     status: VerificationStatus,
     suspensionReason: string | null = null
-  ): UserEntity | null {
-    this.db
-      .prepare(
-        `UPDATE users SET verification_status = ?, suspension_reason = ?, updated_at = ? WHERE id = ?`
-      )
-      .run(status, suspensionReason, new Date().toISOString(), id);
-    return this.findById(id);
+  ): Promise<UserEntity | null> {
+    const doc = await this.models.User.findByIdAndUpdate(
+      id,
+      {
+        $set: {
+          verificationStatus: status,
+          suspensionReason,
+          updatedAt: new Date().toISOString(),
+        },
+      },
+      { returnDocument: 'after' }
+    ).lean();
+    return doc ? mapDocToUserEntity(doc) : null;
   }
 
-  incrementSwapsCount(userId: string): void {
-    this.db
-      .prepare('UPDATE users SET swaps_count = swaps_count + 1, updated_at = ? WHERE id = ?')
-      .run(new Date().toISOString(), userId);
+  async incrementSwapsCount(userId: string): Promise<void> {
+    await this.models.User.updateOne(
+      { _id: userId },
+      { $inc: { swapsCount: 1 }, $set: { updatedAt: new Date().toISOString() } }
+    );
   }
 
-  getStudentCounts(): { total: number; verified: number } {
-    const row = this.db
-      .prepare(
-        `SELECT
-          COUNT(*) AS total,
-          SUM(CASE WHEN verification_status = 'Verified' THEN 1 ELSE 0 END) AS verified
-         FROM users WHERE role = 'student'`
-      )
-      .get() as { total: number; verified: number | null };
-    return { total: row.total || 0, verified: row.verified || 0 };
+  async getStudentCounts(): Promise<{ total: number; verified: number }> {
+    const [total, verified] = await Promise.all([
+      this.models.User.countDocuments({ role: 'student' }),
+      this.models.User.countDocuments({
+        role: 'student',
+        verificationStatus: 'Verified',
+      }),
+    ]);
+    return { total, verified };
   }
 }

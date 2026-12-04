@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
-import { withTransaction } from '../config/database.js';
 import type { AppConfig } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import type { VerificationDeliveryAdapter } from '../integrations/notificationDelivery.js';
@@ -36,7 +34,6 @@ import type {
 
 export class AuthService {
   constructor(
-    private readonly db: DatabaseSync,
     private readonly config: AppConfig,
     private readonly userRepo: UserRepository,
     private readonly tokenRepo: TokenRepository,
@@ -46,12 +43,12 @@ export class AuthService {
     private readonly deliveryAdapter: VerificationDeliveryAdapter
   ) {}
 
-  register(input: RegisterBody): {
+  async register(input: RegisterBody): Promise<{
     token: string;
     user: AccountProfile;
     verificationHint?: string;
-  } {
-    const college = this.collegeRepo.findActiveByName(input.college);
+  }> {
+    const college = await this.collegeRepo.findActiveByName(input.college);
     if (!college) {
       throw unprocessable(
         'Selected institution is not yet supported. Submit a campus request instead.',
@@ -59,7 +56,7 @@ export class AuthService {
       );
     }
 
-    const existing = this.userRepo.findByEmail(input.email);
+    const existing = await this.userRepo.findByEmail(input.email);
     if (existing) {
       throw conflict(
         'An account with this email already exists. Please sign in or recover your password.',
@@ -73,8 +70,9 @@ export class AuthService {
     const initials = deriveInitials(input.name);
     const expiresAtIso = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
-    const user = withTransaction(this.db, () => {
-      const created = this.userRepo.create({
+    let created;
+    try {
+      created = await this.userRepo.create({
         id: userId,
         name: input.name,
         email: input.email,
@@ -86,36 +84,46 @@ export class AuthService {
         verificationStatus: 'Pending',
         initials,
       });
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? (err as { code?: number }).code
+          : undefined;
+      if (code === 11000) {
+        throw conflict(
+          'An account with this email already exists. Please sign in or recover your password.',
+          'DUPLICATE_EMAIL'
+        );
+      }
+      throw err;
+    }
 
-      this.tokenRepo.createToken({
-        userId: created.id,
-        purpose: 'verify_affiliation',
-        tokenHash: sha256(otp),
-        expiresAtIso,
-      });
+    await this.tokenRepo.createToken({
+      userId: created.id,
+      purpose: 'verify_affiliation',
+      tokenHash: sha256(otp),
+      expiresAtIso,
+    });
 
-      this.auditRepo.append({
-        actorId: created.id,
-        actorName: created.name,
-        action: 'STUDENT_REGISTERED',
-        targetType: 'auth',
-        targetId: created.id,
-        newState: 'Pending',
-        reason: `Student registered for ${college.name}`,
-      });
-
-      return created;
+    await this.auditRepo.append({
+      actorId: created.id,
+      actorName: created.name,
+      action: 'STUDENT_REGISTERED',
+      targetType: 'auth',
+      targetId: created.id,
+      newState: 'Pending',
+      reason: `Student registered for ${college.name}`,
     });
 
     const { token } = signJwt(
-      { sub: user.id, role: user.role },
+      { sub: created.id, role: created.role },
       this.config.jwtSecret,
       this.config.jwtExpiresInSeconds
     );
 
     this.deliveryAdapter.sendVerificationOtp({
-      userId: user.id,
-      email: user.email,
+      userId: created.id,
+      email: created.email,
       college: college.name,
       otp,
       expiresInMinutes: 10,
@@ -123,15 +131,15 @@ export class AuthService {
 
     return {
       token,
-      user: toAccountProfile(user),
+      user: toAccountProfile(created),
       ...(this.config.nodeEnv !== 'production' ? { verificationHint: otp } : {}),
     };
   }
 
-  login(input: LoginBody): { token: string; user: AccountProfile } {
-    const user = this.userRepo.findByEmail(input.email);
+  async login(input: LoginBody): Promise<{ token: string; user: AccountProfile }> {
+    const user = await this.userRepo.findByEmail(input.email);
     if (!user || !verifyPassword(input.password, user.passwordHash)) {
-      this.auditRepo.append({
+      await this.auditRepo.append({
         actorId: user?.id || 'anonymous',
         actorName: user?.name || 'Anonymous',
         action: 'LOGIN_FAILED',
@@ -148,7 +156,7 @@ export class AuthService {
       this.config.jwtExpiresInSeconds
     );
 
-    this.auditRepo.append({
+    await this.auditRepo.append({
       actorId: user.id,
       actorName: user.name,
       action: 'LOGIN_SUCCESS',
@@ -164,19 +172,19 @@ export class AuthService {
     };
   }
 
-  logout(jti?: string, exp?: number): { loggedOut: boolean } {
+  async logout(jti?: string, exp?: number): Promise<{ loggedOut: boolean }> {
     if (jti && exp) {
-      this.tokenRepo.revokeJwt(jti, new Date(exp * 1000).toISOString());
+      await this.tokenRepo.revokeJwt(jti, new Date(exp * 1000).toISOString());
     }
     return { loggedOut: true };
   }
 
-  resendOtp(userId: string): {
+  async resendOtp(userId: string): Promise<{
     sent: boolean;
     expiresInSeconds: number;
     verificationHint?: string;
-  } {
-    const user = this.userRepo.findById(userId);
+  }> {
+    const user = await this.userRepo.findById(userId);
     if (!user) throw notFound('Account not found.');
     if (user.verificationStatus === 'Verified') {
       throw conflict('Account is already verified.', 'ALREADY_VERIFIED');
@@ -184,7 +192,7 @@ export class AuthService {
 
     const otp = generateOtpCode();
     const expiresAtIso = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-    this.tokenRepo.createToken({
+    await this.tokenRepo.createToken({
       userId: user.id,
       purpose: 'verify_affiliation',
       tokenHash: sha256(otp),
@@ -206,8 +214,11 @@ export class AuthService {
     };
   }
 
-  verifyAffiliation(userId: string, input: VerifyOtpBody): { user: AccountProfile } {
-    const user = this.userRepo.findById(userId);
+  async verifyAffiliation(
+    userId: string,
+    input: VerifyOtpBody
+  ): Promise<{ user: AccountProfile }> {
+    const user = await this.userRepo.findById(userId);
     if (!user) throw notFound('Account not found.');
     if (user.verificationStatus === 'Verified') {
       throw conflict('Account is already verified.', 'ALREADY_VERIFIED');
@@ -216,44 +227,45 @@ export class AuthService {
       throw conflict('Suspended accounts cannot self-verify.', 'ACCOUNT_SUSPENDED');
     }
 
-    const updated = withTransaction(this.db, () => {
-      const consumed = this.tokenRepo.consumeValidToken(
-        user.id,
-        'verify_affiliation',
-        sha256(input.otp)
-      );
-      if (!consumed) {
-        this.auditRepo.append({
-          actorId: user.id,
-          actorName: user.name,
-          action: 'VERIFICATION_FAILED',
-          targetType: 'user',
-          targetId: user.id,
-          reason: 'Invalid, expired, or reused verification OTP',
-        });
-        throw badRequest(
-          'Invalid, expired, or already used verification code.',
-          'INVALID_OTP'
-        );
-      }
-
-      const nextUser = this.userRepo.updateVerificationStatus(user.id, 'Verified', null)!;
-      this.auditRepo.append({
+    const consumed = await this.tokenRepo.consumeValidToken(
+      user.id,
+      'verify_affiliation',
+      sha256(input.otp)
+    );
+    if (!consumed) {
+      await this.auditRepo.append({
         actorId: user.id,
         actorName: user.name,
-        action: 'VERIFIED_STUDENT',
+        action: 'VERIFICATION_FAILED',
         targetType: 'user',
         targetId: user.id,
-        previousState: user.verificationStatus,
-        newState: 'Verified',
-        reason: `Verified affiliation for ${user.college}`,
+        reason: 'Invalid, expired, or reused verification OTP',
       });
-      return nextUser;
+      throw badRequest(
+        'Invalid, expired, or already used verification code.',
+        'INVALID_OTP'
+      );
+    }
+
+    const updated = (await this.userRepo.updateVerificationStatus(
+      user.id,
+      'Verified',
+      null
+    ))!;
+
+    await this.auditRepo.append({
+      actorId: user.id,
+      actorName: user.name,
+      action: 'VERIFIED_STUDENT',
+      targetType: 'user',
+      targetId: user.id,
+      previousState: user.verificationStatus,
+      newState: 'Verified',
+      reason: `Verified affiliation for ${user.college}`,
     });
 
-    // Notification failure must not roll back verification (FR-NOTIF-03)
     try {
-      this.notificationRepo.create({
+      await this.notificationRepo.create({
         userId: updated.id,
         title: 'College affiliation verified',
         body: 'Your student account is now verified for Sale, Exchange, and Donation participation.',
@@ -268,8 +280,10 @@ export class AuthService {
     return { user: toAccountProfile(updated) };
   }
 
-  forgotPassword(input: ForgotPasswordBody): { message: string; resetHint?: string } {
-    const user = this.userRepo.findByEmail(input.email);
+  async forgotPassword(
+    input: ForgotPasswordBody
+  ): Promise<{ message: string; resetHint?: string }> {
+    const user = await this.userRepo.findByEmail(input.email);
     if (!user) {
       return {
         message: 'If an account matches that email, a password reset token has been issued.',
@@ -278,7 +292,7 @@ export class AuthService {
 
     const resetToken = generateSecureToken();
     const expiresAtIso = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-    this.tokenRepo.createToken({
+    await this.tokenRepo.createToken({
       userId: user.id,
       purpose: 'password_reset',
       tokenHash: sha256(resetToken),
@@ -298,46 +312,45 @@ export class AuthService {
     };
   }
 
-  resetPassword(input: ResetPasswordBody): { reset: boolean } {
-    const user = this.userRepo.findByEmail(input.email);
+  async resetPassword(input: ResetPasswordBody): Promise<{ reset: boolean }> {
+    const user = await this.userRepo.findByEmail(input.email);
     if (!user) {
       throw badRequest('Invalid or expired recovery token.', 'INVALID_RESET_TOKEN');
     }
 
-    withTransaction(this.db, () => {
-      const consumed = this.tokenRepo.consumeValidToken(
-        user.id,
-        'password_reset',
-        sha256(input.token)
-      );
-      if (!consumed) {
-        throw badRequest('Invalid or expired recovery token.', 'INVALID_RESET_TOKEN');
-      }
-      this.userRepo.updatePasswordHash(user.id, hashPassword(input.newPassword));
-      this.auditRepo.append({
-        actorId: user.id,
-        actorName: user.name,
-        action: 'PASSWORD_RESET',
-        targetType: 'auth',
-        targetId: user.id,
-        reason: 'Password recovered via single-use token',
-      });
+    const consumed = await this.tokenRepo.consumeValidToken(
+      user.id,
+      'password_reset',
+      sha256(input.token)
+    );
+    if (!consumed) {
+      throw badRequest('Invalid or expired recovery token.', 'INVALID_RESET_TOKEN');
+    }
+
+    await this.userRepo.updatePasswordHash(user.id, hashPassword(input.newPassword));
+    await this.auditRepo.append({
+      actorId: user.id,
+      actorName: user.name,
+      action: 'PASSWORD_RESET',
+      targetType: 'auth',
+      targetId: user.id,
+      reason: 'Password recovered via single-use token',
     });
 
     return { reset: true };
   }
 
-  demoSwitch(accountId: string | null): {
+  async demoSwitch(accountId: string | null): Promise<{
     token: string | null;
     user: AccountProfile | null;
-  } {
+  }> {
     if (this.config.nodeEnv === 'production') {
       throw notFound('Route not found.');
     }
     if (accountId === null) {
       return { token: null, user: null };
     }
-    const user = this.userRepo.findById(accountId);
+    const user = await this.userRepo.findById(accountId);
     if (!user) {
       throw notFound('Demo account not found.');
     }

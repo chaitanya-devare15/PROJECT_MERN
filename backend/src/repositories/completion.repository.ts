@@ -1,46 +1,31 @@
-import type { DatabaseSync } from 'node:sqlite';
 import type { ListingType } from '../constants/domain.js';
+import type { CompletionRecordDoc, DbModels } from '../models/mongoose.js';
 import type { CompletionRecord } from '../models/types.js';
 
-interface CompletionRow {
-  id: string;
-  listing_id: string;
-  listing_code: string;
-  listing_type: ListingType;
-  category: string;
-  owner_id: string;
-  recipient_id: string;
-  excluded_from_kpis: number;
-  completed_at: string;
-  month_key: string;
-}
-
-function mapRow(row: CompletionRow): CompletionRecord {
+function mapDoc(doc: CompletionRecordDoc): CompletionRecord {
   return {
-    id: row.id,
-    listingId: row.listing_id,
-    listingCode: row.listing_code,
-    listingType: row.listing_type,
-    category: row.category,
-    ownerId: row.owner_id,
-    recipientId: row.recipient_id,
-    excludedFromKpis: row.excluded_from_kpis === 1,
-    completedAt: row.completed_at,
-    monthKey: row.month_key,
+    id: doc._id,
+    listingId: doc.listingId,
+    listingCode: doc.listingCode,
+    listingType: doc.listingType,
+    category: doc.category,
+    ownerId: doc.ownerId,
+    recipientId: doc.recipientId,
+    excludedFromKpis: doc.excludedFromKpis,
+    completedAt: doc.completedAt,
+    monthKey: doc.monthKey,
   };
 }
 
 export class CompletionRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly models: DbModels) {}
 
-  findByListingId(listingId: string): CompletionRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM completion_records WHERE listing_id = ?')
-      .get(listingId) as CompletionRow | undefined;
-    return row ? mapRow(row) : null;
+  async findByListingId(listingId: string): Promise<CompletionRecord | null> {
+    const doc = await this.models.CompletionRecord.findOne({ listingId }).lean();
+    return doc ? mapDoc(doc) : null;
   }
 
-  insertIdempotent(input: {
+  async insertIdempotent(input: {
     id: string;
     listingId: string;
     listingCode: string;
@@ -48,36 +33,43 @@ export class CompletionRepository {
     category: string;
     ownerId: string;
     recipientId: string;
-  }): { record: CompletionRecord; inserted: boolean } {
+  }): Promise<{ record: CompletionRecord; inserted: boolean }> {
     const now = new Date().toISOString();
     const monthKey = now.slice(0, 7);
-    const result = this.db
-      .prepare(
-        `INSERT OR IGNORE INTO completion_records (
-          id, listing_id, listing_code, listing_type, category,
-          owner_id, recipient_id, excluded_from_kpis, completed_at, month_key
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
-      )
-      .run(
-        input.id,
-        input.listingId,
-        input.listingCode,
-        input.listingType,
-        input.category,
-        input.ownerId,
-        input.recipientId,
-        now,
-        monthKey
-      );
-    const inserted = Number(result.changes) === 1;
-    const record = this.findByListingId(input.listingId)!;
-    return { record, inserted };
+
+    try {
+      const created = await this.models.CompletionRecord.create({
+        _id: input.id,
+        listingId: input.listingId,
+        listingCode: input.listingCode,
+        listingType: input.listingType,
+        category: input.category,
+        ownerId: input.ownerId,
+        recipientId: input.recipientId,
+        excludedFromKpis: false,
+        completedAt: now,
+        monthKey,
+      });
+      return { record: mapDoc(created.toObject()), inserted: true };
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? (err as { code?: number }).code
+          : undefined;
+      if (code === 11000) {
+        const existing = await this.findByListingId(input.listingId);
+        if (existing) {
+          return { record: existing, inserted: false };
+        }
+      }
+      throw err;
+    }
   }
 
-  listValid(): CompletionRecord[] {
-    const rows = this.db
-      .prepare('SELECT * FROM completion_records WHERE excluded_from_kpis = 0 ORDER BY completed_at DESC')
-      .all() as unknown as CompletionRow[];
-    return rows.map(mapRow);
+  async listValid(): Promise<CompletionRecord[]> {
+    const docs = await this.models.CompletionRecord.find({ excludedFromKpis: false })
+      .sort({ completedAt: -1 })
+      .lean();
+    return docs.map(mapDoc);
   }
 }

@@ -5,14 +5,14 @@ import type { CreateRequestBody } from '../validators/interaction.validator.js';
 export class RequestController {
   constructor(private readonly requestService: RequestService) {}
 
-  listMine = (req: Request, res: Response) => {
-    const requests = this.requestService.listForUser(req.user!.id);
+  listMine = async (req: Request, res: Response) => {
+    const requests = await this.requestService.listForUser(req.user!.id);
     res.status(200).json({ success: true, data: { requests } });
   };
 
-  submitForListing = (req: Request, res: Response) => {
+  submitForListing = async (req: Request, res: Response) => {
     const body = req.validatedBody as CreateRequestBody;
-    const request = this.requestService.submit(
+    const request = await this.requestService.submit(
       req.user!,
       String(req.params.listingId),
       body
@@ -20,23 +20,26 @@ export class RequestController {
     res.status(201).json({ success: true, data: { request } });
   };
 
-  accept = (req: Request, res: Response) => {
-    const result = this.requestService.accept(req.user!, String(req.params.id));
+  accept = async (req: Request, res: Response) => {
+    const result = await this.requestService.accept(req.user!, String(req.params.id));
     res.status(200).json({ success: true, data: result });
   };
 
-  reject = (req: Request, res: Response) => {
-    const result = this.requestService.reject(req.user!, String(req.params.id));
+  reject = async (req: Request, res: Response) => {
+    const result = await this.requestService.reject(req.user!, String(req.params.id));
     res.status(200).json({ success: true, data: result });
   };
 
-  cancel = (req: Request, res: Response) => {
-    const result = this.requestService.cancel(req.user!, String(req.params.id));
+  cancel = async (req: Request, res: Response) => {
+    const result = await this.requestService.cancel(req.user!, String(req.params.id));
     res.status(200).json({ success: true, data: result });
   };
 
-  confirmHandover = (req: Request, res: Response) => {
-    const result = this.requestService.confirmHandover(req.user!, String(req.params.id));
+  confirmHandover = async (req: Request, res: Response) => {
+    const result = await this.requestService.confirmHandover(
+      req.user!,
+      String(req.params.id)
+    );
     res.status(200).json({ success: true, data: result });
   };
 }

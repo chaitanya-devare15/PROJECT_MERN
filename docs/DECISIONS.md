@@ -47,3 +47,11 @@
 - **Alternatives considered:** Hard `DELETE` on listings.
 - **Impact:** Removed listings are excluded from public discovery and saved active counts while preserving foreign-key history in `requests`, `reports`, and `audit_logs`.
 - **Date:** 2026-12-04
+
+## DEC-007
+
+- **Decision:** Migrate database layer from SQLite (`node:sqlite`) to MongoDB + Mongoose (`backend/src/models/mongoose.ts`).
+- **Why:** Explicit user requirement to use MongoDB (and deploy as a MERN stack with MongoDB Atlas / local `mongod`).
+- **Alternatives considered:** Keeping embedded SQLite (not persistent across ephemeral Render container restarts).
+- **Impact:** `MONGODB_URI` is required in production (`NODE_ENV=production`); repositories use async Mongoose queries, unique indexes, and atomic single-document `findOneAndUpdate` preconditions so concurrency guarantees hold on both standalone MongoDB and replica sets; `AuditLog` schema enforces append-only via Mongoose pre-hooks. Supersedes `DEC-001` database selection.
+- **Date:** 2026-12-04

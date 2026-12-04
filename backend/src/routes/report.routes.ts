@@ -26,9 +26,9 @@ export function createReportRouter(
     requireVerifiedStudent,
     reportLimiter,
     validateBody(validateCreateReport),
-    asyncHandler((req: Request, res: Response) => {
+    asyncHandler(async (req: Request, res: Response) => {
       const body = req.validatedBody as CreateReportBody;
-      const report = reportService.submit(req.user!, body);
+      const report = await reportService.submit(req.user!, body);
       res.status(201).json({ success: true, data: { report } });
     })
   );
@@ -36,8 +36,8 @@ export function createReportRouter(
   router.get(
     '/mine',
     requireAuth,
-    asyncHandler((req: Request, res: Response) => {
-      const reports = reportService.listMine(req.user!.id);
+    asyncHandler(async (req: Request, res: Response) => {
+      const reports = await reportService.listMine(req.user!.id);
       res.status(200).json({ success: true, data: { reports } });
     })
   );

@@ -1,13 +1,13 @@
 # PROJECT MEMORY
 
 ## Current State
-- **Current backend status:** Complete MVP backend implemented in `backend/src/` and verified (type-check, 10/10 tests, live HTTP/SQLite startup probe, frontend `tsc` + Vite build).
-- **Current module:** All Phase 1 MVP modules completed.
-- **Current implementation phase:** Phase 1 Complete — Ready for Pilot / Phase 2.
+- **Current backend status:** Complete MVP backend implemented in `backend/src/` (Express + TypeScript + MongoDB/Mongoose) and verified (type-check, 10/10 tests against MongoDB 8.3, frontend `tsc` + Vite build).
+- **Current module:** All Phase 1 MVP modules completed on MongoDB.
+- **Current implementation phase:** Phase 1 Complete — Ready for Pilot / Render Deployment.
 
 ## Completed
 - `/docs` AI context system (15 files including `MEMORY.md`).
-- Config, structured logger with secret redaction, SQLite schema (`WAL`, `foreign_keys`, append-only `audit_logs` triggers), and pilot seed (`NIT Trichy`, `user-vikram` demo OTP `123456`).
+- Config, structured logger with secret redaction, Mongoose schemas + indexes + append-only `AuditLog` hooks, and pilot seed (`NIT Trichy`, `user-vikram` demo OTP `123456`).
 - Security & validation middlewares (`AppError`, CORS, security headers, rate limiter, `requireAuth`, `requireNotSuspended`, `requireVerifiedStudent`, `requireAdmin`).
 - Auth & verification (`register`, `login`, `logout` with `jti` revocation, `verify`, `resend-otp`, `forgot-password`, `reset-password`, dev-only `demo-switch`), plus `LogVerificationDeliveryAdapter` and `tokenCleanup.job.ts`.
 - Colleges, categories, user profile/privacy, magic-byte validated local image uploads (`/api/v1/uploads/images`, `/uploads/*`).
@@ -20,7 +20,7 @@
 - None (all known MVP backend tasks complete).
 
 ## Important Decisions
-- `DEC-001`: Node.js v24 + Express + TypeScript + built-in `node:sqlite` (`DatabaseSync`) with `BEGIN IMMEDIATE` transactions.
+- `DEC-007` (supersedes `DEC-001` DB): Node.js v24 + Express + TypeScript + MongoDB + Mongoose (`MONGODB_URI` required in production), using unique indexes and atomic `findOneAndUpdate` preconditions for reservations/completions.
 - `DEC-002`: Password + HMAC-SHA256 JWT Bearer auth + single-use SHA-256 OTP/reset tokens, plus dev-only `POST /api/v1/auth/demo-switch` (`404` when `NODE_ENV=production`).
 - `DEC-003`: Local disk image uploads (`backend/uploads/`) with magic-byte + 3 MB validation alongside frontend presets/SVG keys.
 - `DEC-005`: Offset/limit pagination (`page`, `limit`) with `{ success: true, data, meta }`.

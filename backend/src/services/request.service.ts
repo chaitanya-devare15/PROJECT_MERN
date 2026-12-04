@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
-import { withTransaction } from '../config/database.js';
 import { logger } from '../config/logger.js';
 import type {
   AccountProfile,
@@ -42,7 +40,6 @@ const FALLBACK_PEER: PublicOwnerProfile = {
 
 export class RequestService {
   constructor(
-    private readonly db: DatabaseSync,
     private readonly requestRepo: RequestRepository,
     private readonly listingRepo: ListingRepository,
     private readonly completionRepo: CompletionRepository,
@@ -51,9 +48,14 @@ export class RequestService {
     private readonly auditRepo: AuditRepository
   ) {}
 
-  private notifySafe(userId: string, title: string, body: string, listingId?: string) {
+  private async notifySafe(
+    userId: string,
+    title: string,
+    body: string,
+    listingId?: string
+  ): Promise<void> {
     try {
-      this.notificationRepo.create({ userId, title, body, listingId });
+      await this.notificationRepo.create({ userId, title, body, listingId });
     } catch (err) {
       logger.error('Notification creation failed (non-fatal)', {
         userId,
@@ -63,12 +65,12 @@ export class RequestService {
     }
   }
 
-  listForUser(userId: string): InteractionRequestWithPeer[] {
-    const requests = this.requestRepo.findForUser(userId);
+  async listForUser(userId: string): Promise<InteractionRequestWithPeer[]> {
+    const requests = await this.requestRepo.findForUser(userId);
     const peerIds = requests.map((r) =>
       r.ownerId === userId ? r.proposerId : r.ownerId
     );
-    const peers = this.userRepo.findByIds(peerIds);
+    const peers = await this.userRepo.findByIds(peerIds);
 
     return requests.map((r) => {
       const peerId = r.ownerId === userId ? r.proposerId : r.ownerId;
@@ -80,12 +82,12 @@ export class RequestService {
     });
   }
 
-  submit(
+  async submit(
     actor: AccountProfile,
     listingId: string,
     input: CreateRequestBody
-  ): InteractionRequest {
-    const listing = this.listingRepo.findById(listingId);
+  ): Promise<InteractionRequest> {
+    const listing = await this.listingRepo.findById(listingId);
     if (!listing || listing.status === 'Removed') {
       throw notFound('Listing not found.');
     }
@@ -102,7 +104,10 @@ export class RequestService {
       );
     }
 
-    const existing = this.requestRepo.findActiveByListingAndProposer(listing.id, actor.id);
+    const existing = await this.requestRepo.findActiveByListingAndProposer(
+      listing.id,
+      actor.id
+    );
     if (existing) {
       throw conflict(
         'You already have an active request for this listing.',
@@ -111,49 +116,34 @@ export class RequestService {
     }
 
     const id = `req-${Date.now()}-${crypto.randomUUID().slice(0, 4)}`;
-    const created = withTransaction(this.db, () => {
-      const doubleCheck = this.requestRepo.findActiveByListingAndProposer(
-        listing.id,
-        actor.id
-      );
-      if (doubleCheck) {
-        throw conflict(
-          'You already have an active request for this listing.',
-          'DUPLICATE_REQUEST'
-        );
-      }
-
-      const req = this.requestRepo.create({
-        id,
-        listingId: listing.id,
-        listingCode: listing.code,
-        listingTitle: listing.title,
-        listingType: listing.type,
-        listingImage: listing.imageUrl,
-        ownerId: listing.ownerId,
-        proposerId: actor.id,
-        offeredItem: input.offeredItem,
-        message:
-          input.message ||
-          `Hi, I'd like to meet at ${input.handoverSpot} (${input.proposedTime}) to inspect the item.`,
-        proposedTime: input.proposedTime,
-        handoverSpot: input.handoverSpot,
-      });
-
-      this.auditRepo.append({
-        actorId: actor.id,
-        actorName: actor.name,
-        action: 'REQUEST_CREATED',
-        targetType: 'listing',
-        targetId: listing.code,
-        newState: 'Requested',
-        reason: `${listing.type} interaction request submitted`,
-      });
-
-      return req;
+    const created = await this.requestRepo.create({
+      id,
+      listingId: listing.id,
+      listingCode: listing.code,
+      listingTitle: listing.title,
+      listingType: listing.type,
+      listingImage: listing.imageUrl,
+      ownerId: listing.ownerId,
+      proposerId: actor.id,
+      offeredItem: input.offeredItem,
+      message:
+        input.message ||
+        `Hi, I'd like to meet at ${input.handoverSpot} (${input.proposedTime}) to inspect the item.`,
+      proposedTime: input.proposedTime,
+      handoverSpot: input.handoverSpot,
     });
 
-    this.notifySafe(
+    await this.auditRepo.append({
+      actorId: actor.id,
+      actorName: actor.name,
+      action: 'REQUEST_CREATED',
+      targetType: 'listing',
+      targetId: listing.code,
+      newState: 'Requested',
+      reason: `${listing.type} interaction request submitted`,
+    });
+
+    await this.notifySafe(
       listing.ownerId,
       `New ${listing.type.toLowerCase()} request on ${listing.code}`,
       `${actor.name} sent a request for "${listing.title}".`,
@@ -163,11 +153,11 @@ export class RequestService {
     return created;
   }
 
-  accept(
+  async accept(
     actor: AccountProfile,
     requestId: string
-  ): { request: InteractionRequest; listing: Listing } {
-    const target = this.requestRepo.findById(requestId);
+  ): Promise<{ request: InteractionRequest; listing: Listing }> {
+    const target = await this.requestRepo.findById(requestId);
     if (!target) throw notFound('Interaction request not found.');
     if (target.ownerId !== actor.id) {
       throw forbidden('Only the listing owner can accept a request.');
@@ -179,48 +169,41 @@ export class RequestService {
       );
     }
 
-    const { updatedRequest, updatedListing, competing } = withTransaction(this.db, () => {
-      const reserved = this.listingRepo.reserveIfActive(target.listingId);
-      if (!reserved) {
-        throw conflict(
-          'Listing is no longer Active and cannot be reserved.',
-          'STATE_CONFLICT'
-        );
-      }
-
-      const rejectedOthers = this.requestRepo.acceptRequestAndRejectCompeting(
-        target.id,
-        target.listingId
+    // Atomic single-document reserve precondition prevents concurrent double-accept
+    const reserved = await this.listingRepo.reserveIfActive(target.listingId);
+    if (!reserved) {
+      throw conflict(
+        'Listing is no longer Active and cannot be reserved.',
+        'STATE_CONFLICT'
       );
-      const nextReq = this.requestRepo.findById(target.id)!;
-      const nextListing = this.listingRepo.findById(target.listingId)!;
+    }
 
-      this.auditRepo.append({
-        actorId: actor.id,
-        actorName: actor.name,
-        action: 'REQUEST_ACCEPTED',
-        targetType: 'listing',
-        targetId: target.listingCode,
-        previousState: 'Active',
-        newState: 'Reserved',
-        reason: `Accepted request ${target.id}; listing reserved for handover`,
-      });
+    const competing = await this.requestRepo.acceptRequestAndRejectCompeting(
+      target.id,
+      target.listingId
+    );
+    const updatedRequest = (await this.requestRepo.findById(target.id))!;
+    const updatedListing = (await this.listingRepo.findById(target.listingId))!;
 
-      return {
-        updatedRequest: nextReq,
-        updatedListing: nextListing,
-        competing: rejectedOthers,
-      };
+    await this.auditRepo.append({
+      actorId: actor.id,
+      actorName: actor.name,
+      action: 'REQUEST_ACCEPTED',
+      targetType: 'listing',
+      targetId: target.listingCode,
+      previousState: 'Active',
+      newState: 'Reserved',
+      reason: `Accepted request ${target.id}; listing reserved for handover`,
     });
 
-    this.notifySafe(
+    await this.notifySafe(
       target.proposerId,
       `Request accepted on ${target.listingCode}`,
       `${actor.name} accepted your request and reserved "${target.listingTitle}" for handover at ${target.handoverSpot}.`,
       target.listingId
     );
     for (const other of competing) {
-      this.notifySafe(
+      await this.notifySafe(
         other.proposerId,
         `Listing reserved: ${target.listingCode}`,
         `Another request was accepted for "${target.listingTitle}".`,
@@ -231,8 +214,11 @@ export class RequestService {
     return { request: updatedRequest, listing: updatedListing };
   }
 
-  reject(actor: AccountProfile, requestId: string): { request: InteractionRequest } {
-    const target = this.requestRepo.findById(requestId);
+  async reject(
+    actor: AccountProfile,
+    requestId: string
+  ): Promise<{ request: InteractionRequest }> {
+    const target = await this.requestRepo.findById(requestId);
     if (!target) throw notFound('Interaction request not found.');
     if (target.ownerId !== actor.id) {
       throw forbidden('Only the listing owner can reject a request.');
@@ -244,36 +230,33 @@ export class RequestService {
       );
     }
 
-    const updated = withTransaction(this.db, () => {
-      const next = this.requestRepo.updateStatus(target.id, 'Rejected')!;
-      this.auditRepo.append({
-        actorId: actor.id,
-        actorName: actor.name,
-        action: 'REQUEST_REJECTED',
-        targetType: 'listing',
-        targetId: target.listingCode,
-        previousState: 'Requested',
-        newState: 'Rejected',
-        reason: `Owner declined request ${target.id}`,
-      });
-      return next;
+    const next = (await this.requestRepo.updateStatus(target.id, 'Rejected'))!;
+    await this.auditRepo.append({
+      actorId: actor.id,
+      actorName: actor.name,
+      action: 'REQUEST_REJECTED',
+      targetType: 'listing',
+      targetId: target.listingCode,
+      previousState: 'Requested',
+      newState: 'Rejected',
+      reason: `Owner declined request ${target.id}`,
     });
 
-    this.notifySafe(
+    await this.notifySafe(
       target.proposerId,
       `Request declined on ${target.listingCode}`,
       `${actor.name} declined your request for "${target.listingTitle}".`,
       target.listingId
     );
 
-    return { request: updated };
+    return { request: next };
   }
 
-  cancel(
+  async cancel(
     actor: AccountProfile,
     requestId: string
-  ): { request: InteractionRequest; listing: Listing } {
-    const target = this.requestRepo.findById(requestId);
+  ): Promise<{ request: InteractionRequest; listing: Listing }> {
+    const target = await this.requestRepo.findById(requestId);
     if (!target) throw notFound('Interaction request not found.');
     if (target.ownerId !== actor.id && target.proposerId !== actor.id) {
       throw forbidden('You are not a participant in this request.');
@@ -286,32 +269,25 @@ export class RequestService {
     }
 
     const wasAccepted = target.status === 'Accepted';
+    const nextReq = (await this.requestRepo.updateStatus(target.id, 'Cancelled'))!;
+    let nextListing = (await this.listingRepo.findById(target.listingId))!;
 
-    const { updatedRequest, updatedListing } = withTransaction(this.db, () => {
-      const nextReq = this.requestRepo.updateStatus(target.id, 'Cancelled')!;
-      let nextListing = this.listingRepo.findById(target.listingId)!;
+    if (wasAccepted && nextListing.status === 'Reserved') {
+      nextListing = (await this.listingRepo.updateStatus(target.listingId, 'Active'))!;
+      await this.auditRepo.append({
+        actorId: actor.id,
+        actorName: actor.name,
+        action: 'RESERVATION_RELEASED',
+        targetType: 'listing',
+        targetId: target.listingCode,
+        previousState: 'Reserved',
+        newState: 'Active',
+        reason: `Accepted request ${target.id} cancelled; listing restored to Active`,
+      });
 
-      if (wasAccepted && nextListing.status === 'Reserved') {
-        nextListing = this.listingRepo.updateStatus(target.listingId, 'Active')!;
-        this.auditRepo.append({
-          actorId: actor.id,
-          actorName: actor.name,
-          action: 'RESERVATION_RELEASED',
-          targetType: 'listing',
-          targetId: target.listingCode,
-          previousState: 'Reserved',
-          newState: 'Active',
-          reason: `Accepted request ${target.id} cancelled; listing restored to Active`,
-        });
-      }
-
-      return { updatedRequest: nextReq, updatedListing: nextListing };
-    });
-
-    if (wasAccepted) {
       const counterpartyId =
         actor.id === target.ownerId ? target.proposerId : target.ownerId;
-      this.notifySafe(
+      await this.notifySafe(
         counterpartyId,
         `Reservation cancelled on ${target.listingCode}`,
         `${actor.name} cancelled the accepted handover; listing is available again.`,
@@ -319,19 +295,19 @@ export class RequestService {
       );
     }
 
-    return { request: updatedRequest, listing: updatedListing };
+    return { request: nextReq, listing: nextListing };
   }
 
-  confirmHandover(
+  async confirmHandover(
     actor: AccountProfile,
     requestId: string
-  ): {
+  ): Promise<{
     request: InteractionRequest;
     listing: Listing;
     completed: boolean;
     completionRecord?: CompletionRecord;
-  } {
-    const target = this.requestRepo.findById(requestId);
+  }> {
+    const target = await this.requestRepo.findById(requestId);
     if (!target) throw notFound('Interaction request not found.');
     const isOwner = target.ownerId === actor.id;
     const isProposer = target.proposerId === actor.id;
@@ -339,10 +315,10 @@ export class RequestService {
       throw forbidden('You are not a participant in this handover.');
     }
 
-    // Idempotent if already Completed (FR-STATE-05)
     if (target.status === 'Completed') {
-      const listing = this.listingRepo.findById(target.listingId)!;
-      const existingComp = this.completionRepo.findByListingId(target.listingId) ?? undefined;
+      const listing = (await this.listingRepo.findById(target.listingId))!;
+      const existingComp =
+        (await this.completionRepo.findByListingId(target.listingId)) ?? undefined;
       return {
         request: target,
         listing,
@@ -358,95 +334,68 @@ export class RequestService {
       );
     }
 
-    const result = withTransaction(this.db, () => {
-      const fresh = this.requestRepo.findById(requestId)!;
-      if (fresh.status === 'Completed') {
-        const listing = this.listingRepo.findById(fresh.listingId)!;
-        const existingComp = this.completionRepo.findByListingId(fresh.listingId) ?? undefined;
-        return {
-          request: fresh,
-          listing,
-          completed: true,
-          newlyCompleted: false,
-          completionRecord: existingComp,
-        };
-      }
+    const { updated, transitionedToCompleted } = await this.requestRepo.confirmSide(
+      target.id,
+      isOwner
+    );
+    const updatedReq = updated!;
+    let updatedListing = (await this.listingRepo.findById(target.listingId))!;
+    let completionRecord: CompletionRecord | undefined;
 
-      const nextOwnerConfirmed = isOwner ? true : fresh.ownerConfirmed;
-      const nextProposerConfirmed = isProposer ? true : fresh.proposerConfirmed;
-      const bothConfirmed = nextOwnerConfirmed && nextProposerConfirmed;
-      const nextStatus = bothConfirmed ? 'Completed' : 'Accepted';
+    if (updatedReq.status === 'Completed') {
+      updatedListing = (await this.listingRepo.updateStatus(
+        target.listingId,
+        'Completed'
+      ))!;
+      const compRes = await this.completionRepo.insertIdempotent({
+        id: `comp-${Date.now()}-${crypto.randomUUID().slice(0, 4)}`,
+        listingId: target.listingId,
+        listingCode: target.listingCode,
+        listingType: target.listingType,
+        category: updatedListing.category || 'Other',
+        ownerId: target.ownerId,
+        recipientId: target.proposerId,
+      });
+      completionRecord = compRes.record;
 
-      const updatedReq = this.requestRepo.updateConfirmation(
-        fresh.id,
-        nextOwnerConfirmed,
-        nextProposerConfirmed,
-        nextStatus
-      )!;
-
-      let updatedListing = this.listingRepo.findById(fresh.listingId)!;
-      let completionRecord: CompletionRecord | undefined;
-      let newlyCompleted = false;
-
-      if (bothConfirmed) {
-        updatedListing = this.listingRepo.updateStatus(fresh.listingId, 'Completed')!;
-        const compRes = this.completionRepo.insertIdempotent({
-          id: `comp-${Date.now()}-${crypto.randomUUID().slice(0, 4)}`,
-          listingId: fresh.listingId,
-          listingCode: fresh.listingCode,
-          listingType: fresh.listingType,
-          category: updatedListing.category || 'Other',
-          ownerId: fresh.ownerId,
-          recipientId: fresh.proposerId,
-        });
-        completionRecord = compRes.record;
-        newlyCompleted = compRes.inserted;
-
+      if (compRes.inserted || transitionedToCompleted) {
         if (compRes.inserted) {
-          this.userRepo.incrementSwapsCount(fresh.ownerId);
-          this.userRepo.incrementSwapsCount(fresh.proposerId);
-          this.auditRepo.append({
+          await Promise.all([
+            this.userRepo.incrementSwapsCount(target.ownerId),
+            this.userRepo.incrementSwapsCount(target.proposerId),
+          ]);
+          await this.auditRepo.append({
             actorId: actor.id,
             actorName: actor.name,
             action: 'REUSE_COMPLETED',
             targetType: 'listing',
-            targetId: fresh.listingCode,
+            targetId: target.listingCode,
             previousState: 'Reserved',
             newState: 'Completed',
-            reason: `Two-sided handover confirmed (${fresh.listingType})`,
+            reason: `Two-sided handover confirmed (${target.listingType})`,
           });
+
+          await this.notifySafe(
+            target.ownerId,
+            `Reuse completed for ${target.listingCode}`,
+            `Both participants confirmed handover for "${target.listingTitle}".`,
+            target.listingId
+          );
+          await this.notifySafe(
+            target.proposerId,
+            `Reuse completed for ${target.listingCode}`,
+            `Both participants confirmed handover for "${target.listingTitle}".`,
+            target.listingId
+          );
         }
       }
-
-      return {
-        request: updatedReq,
-        listing: updatedListing,
-        completed: bothConfirmed,
-        newlyCompleted,
-        completionRecord,
-      };
-    });
-
-    if (result.newlyCompleted) {
-      this.notifySafe(
-        target.ownerId,
-        `Reuse completed for ${target.listingCode}`,
-        `Both participants confirmed handover for "${target.listingTitle}".`,
-        target.listingId
-      );
-      this.notifySafe(
-        target.proposerId,
-        `Reuse completed for ${target.listingCode}`,
-        `Both participants confirmed handover for "${target.listingTitle}".`,
-        target.listingId
-      );
     }
 
     return {
-      request: result.request,
-      listing: result.listing,
-      completed: result.completed,
-      ...(result.completionRecord ? { completionRecord: result.completionRecord } : {}),
+      request: updatedReq,
+      listing: updatedListing,
+      completed: updatedReq.status === 'Completed',
+      ...(completionRecord ? { completionRecord } : {}),
     };
   }
 }

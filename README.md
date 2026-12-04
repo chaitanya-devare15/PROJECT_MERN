@@ -6,12 +6,13 @@ Peer-to-peer campus exchange, sale, and donation marketplace for verified studen
 
 - **Frontend:** React 19, TypeScript, Vite, Tailwind CSS (`src/`)
 - **Backend:** Node.js v24, Express 4, TypeScript (`backend/src/`)
-- **Database:** SQLite (`node:sqlite` `DatabaseSync` with WAL mode & ACID transactions)
+- **Database:** MongoDB + Mongoose (`backend/src/models/mongoose.ts`)
 - **Testing:** Node.js built-in test runner (`node:test`) via `tsx`
 
 ## Requirements
 
 - Node.js `>= 24`
+- MongoDB (local `mongod` or MongoDB Atlas URI via `MONGODB_URI`)
 
 ## Installation & Environment Setup
 

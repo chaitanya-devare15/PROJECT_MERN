@@ -7,9 +7,9 @@ export function createCategoryRouter(categoryRepo: CategoryRepository): Router {
 
   router.get(
     '/',
-    asyncHandler((req: Request, res: Response) => {
+    asyncHandler(async (req: Request, res: Response) => {
       const includeInactive = req.query.includeInactive === 'true';
-      const categories = categoryRepo.findAll(includeInactive);
+      const categories = await categoryRepo.findAll(includeInactive);
       res.status(200).json({ success: true, data: { categories } });
     })
   );

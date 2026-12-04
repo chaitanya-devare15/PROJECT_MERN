@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
-import { withTransaction } from '../config/database.js';
 import { logger } from '../config/logger.js';
 import { DEFAULT_PILOT_COLLEGE, type ListingStatus } from '../constants/domain.js';
 import type {
@@ -47,7 +45,6 @@ const FALLBACK_OWNER: PublicOwnerProfile = {
 
 export class ListingService {
   constructor(
-    private readonly db: DatabaseSync,
     private readonly listingRepo: ListingRepository,
     private readonly categoryRepo: CategoryRepository,
     private readonly userRepo: UserRepository,
@@ -58,9 +55,9 @@ export class ListingService {
     private readonly auditRepo: AuditRepository
   ) {}
 
-  private attachOwners(listings: Listing[]): ListingWithOwner[] {
+  private async attachOwners(listings: Listing[]): Promise<ListingWithOwner[]> {
     const ownerIds = listings.map((l) => l.ownerId);
-    const users = this.userRepo.findByIds(ownerIds);
+    const users = await this.userRepo.findByIds(ownerIds);
     return listings.map((l) => {
       const ownerEntity = users.get(l.ownerId);
       const owner = ownerEntity
@@ -70,15 +67,15 @@ export class ListingService {
     });
   }
 
-  list(
+  async list(
     currentUser: AccountProfile | undefined,
     query: ListListingsQuery
-  ): {
+  ): Promise<{
     listings: ListingWithOwner[];
     preModerationEnabled: boolean;
     meta: { total: number; page: number; limit: number };
-  } {
-    const preModerationEnabled = this.listingRepo.getPreModerationEnabled();
+  }> {
+    const preModerationEnabled = await this.listingRepo.getPreModerationEnabled();
 
     if (query.mine) {
       if (!currentUser) {
@@ -88,8 +85,8 @@ export class ListingService {
           meta: { total: 0, page: query.page, limit: query.limit },
         };
       }
-      const ownListings = this.listingRepo.findByOwner(currentUser.id);
-      const withOwners = this.attachOwners(ownListings);
+      const ownListings = await this.listingRepo.findByOwner(currentUser.id);
+      const withOwners = await this.attachOwners(ownListings);
       return {
         listings: withOwners,
         preModerationEnabled,
@@ -98,9 +95,13 @@ export class ListingService {
     }
 
     const college = currentUser?.college || DEFAULT_PILOT_COLLEGE;
-    const campusListings = this.listingRepo.findCampusPublic(college);
-    const savedIds = currentUser ? new Set(this.savedRepo.getSavedIds(currentUser.id)) : new Set<string>();
-    const ownerMap = this.userRepo.findByIds(campusListings.map((l) => l.ownerId));
+    const campusListings = await this.listingRepo.findCampusPublic(college);
+    const savedIds = currentUser
+      ? new Set(await this.savedRepo.getSavedIds(currentUser.id))
+      : new Set<string>();
+    const ownerMap = await this.userRepo.findByIds(
+      campusListings.map((l) => l.ownerId)
+    );
 
     const qLower = query.q.toLowerCase();
 
@@ -132,7 +133,10 @@ export class ListingService {
 
     const sorted = [...filtered].sort((a, b) => {
       if (query.sort === 'price-asc') {
-        return (a.priceInr ?? Number.MAX_SAFE_INTEGER) - (b.priceInr ?? Number.MAX_SAFE_INTEGER);
+        return (
+          (a.priceInr ?? Number.MAX_SAFE_INTEGER) -
+          (b.priceInr ?? Number.MAX_SAFE_INTEGER)
+        );
       }
       if (query.sort === 'price-desc') {
         return (b.priceInr ?? -1) - (a.priceInr ?? -1);
@@ -145,22 +149,22 @@ export class ListingService {
     const paged = sorted.slice(offset, offset + query.limit);
 
     return {
-      listings: this.attachOwners(paged),
+      listings: await this.attachOwners(paged),
       preModerationEnabled,
       meta: { total, page: query.page, limit: query.limit },
     };
   }
 
-  getById(
+  async getById(
     listingId: string,
     currentUser: AccountProfile | undefined
-  ): {
+  ): Promise<{
     listing: Listing;
     owner: PublicOwnerProfile;
     existingRequest?: InteractionRequest;
     alreadyReportedByMe: boolean;
-  } {
-    const listing = this.listingRepo.findById(listingId);
+  }> {
+    const listing = await this.listingRepo.findById(listingId);
     if (!listing) throw notFound('Listing not found.');
 
     const isOwner = currentUser?.id === listing.ownerId;
@@ -182,17 +186,22 @@ export class ListingService {
       throw forbidden('Listing belongs to another campus community.');
     }
 
-    const ownerEntity = this.userRepo.findById(listing.ownerId);
+    const ownerEntity = await this.userRepo.findById(listing.ownerId);
     const owner = ownerEntity
       ? toPublicOwnerProfile(toAccountProfile(ownerEntity))
       : FALLBACK_OWNER;
 
     const existingRequest = currentUser
-      ? this.requestRepo.findActiveByListingAndProposer(listing.id, currentUser.id) ?? undefined
+      ? (await this.requestRepo.findActiveByListingAndProposer(
+          listing.id,
+          currentUser.id
+        )) ?? undefined
       : undefined;
 
     const alreadyReportedByMe = currentUser
-      ? Boolean(this.reportRepo.findByListingAndReporter(listing.id, currentUser.id))
+      ? Boolean(
+          await this.reportRepo.findByListingAndReporter(listing.id, currentUser.id)
+        )
       : false;
 
     return {
@@ -203,19 +212,22 @@ export class ListingService {
     };
   }
 
-  create(actor: AccountProfile, input: CreateOrUpdateListingBody): ListingWithOwner {
+  async create(
+    actor: AccountProfile,
+    input: CreateOrUpdateListingBody
+  ): Promise<ListingWithOwner> {
     if (actor.role === 'admin') {
       throw forbidden('Admin accounts cannot publish student marketplace listings.');
     }
 
-    const category = this.categoryRepo.findByName(input.category);
+    const category = await this.categoryRepo.findByName(input.category);
     if (!category || !category.active) {
       throw badRequest('Please select an active approved category.', 'VALIDATION_ERROR', [
         { field: 'category', message: 'Invalid or disabled category.' },
       ]);
     }
 
-    const preMod = this.listingRepo.getPreModerationEnabled();
+    const preMod = await this.listingRepo.getPreModerationEnabled();
     const targetStatus: ListingStatus = input.asDraft
       ? 'Draft'
       : preMod
@@ -237,54 +249,50 @@ export class ListingService {
       input.notes?.trim() ||
       'Available for in-person inspection on campus before confirming.';
 
-    const created = withTransaction(this.db, () => {
-      const listing = this.listingRepo.create({
-        id,
-        code,
-        title: input.title,
-        category: category.name,
-        type: input.type,
-        status: targetStatus,
-        priceInr: input.type === 'Sale' ? input.priceInr! : null,
-        exchangeFor,
-        condition: input.condition,
-        campusScope: `${actor.college} Only`,
-        notes,
-        imageUrl: input.imageUrl || 'svg:breadboard',
-        imageAlt: input.title,
-        ownerId: actor.id,
-        handoverSpot: input.handoverSpot,
-        handoverGuidance: `Inspect item condition before confirming. Suggested spot: ${input.handoverSpot}.`,
-      });
+    const listing = await this.listingRepo.create({
+      id,
+      code,
+      title: input.title,
+      category: category.name,
+      type: input.type,
+      status: targetStatus,
+      priceInr: input.type === 'Sale' ? input.priceInr! : null,
+      exchangeFor,
+      condition: input.condition,
+      campusScope: `${actor.college} Only`,
+      notes,
+      imageUrl: input.imageUrl || 'svg:breadboard',
+      imageAlt: input.title,
+      ownerId: actor.id,
+      handoverSpot: input.handoverSpot,
+      handoverGuidance: `Inspect item condition before confirming. Suggested spot: ${input.handoverSpot}.`,
+    });
 
-      this.auditRepo.append({
-        actorId: actor.id,
-        actorName: actor.name,
-        action: input.asDraft ? 'LISTING_DRAFT_SAVED' : 'LISTING_CREATED',
-        targetType: 'listing',
-        targetId: listing.code,
-        newState: listing.status,
-        reason: `${listing.type} listing created in ${listing.category}`,
-      });
-
-      return listing;
+    await this.auditRepo.append({
+      actorId: actor.id,
+      actorName: actor.name,
+      action: input.asDraft ? 'LISTING_DRAFT_SAVED' : 'LISTING_CREATED',
+      targetType: 'listing',
+      targetId: listing.code,
+      newState: listing.status,
+      reason: `${listing.type} listing created in ${listing.category}`,
     });
 
     return {
-      ...created,
+      ...listing,
       owner: toPublicOwnerProfile(actor),
     };
   }
 
-  update(
+  async update(
     actor: AccountProfile,
     listingId: string,
     input: CreateOrUpdateListingBody
-  ): ListingWithOwner {
-    const existing = this.listingRepo.findById(listingId);
+  ): Promise<ListingWithOwner> {
+    const existing = await this.listingRepo.findById(listingId);
     if (!existing) throw notFound('Listing not found.');
     if (existing.ownerId !== actor.id) {
-      this.auditRepo.append({
+      await this.auditRepo.append({
         actorId: actor.id,
         actorName: actor.name,
         action: 'UNAUTHORIZED_LISTING_EDIT',
@@ -309,14 +317,14 @@ export class ListingService {
       );
     }
 
-    const category = this.categoryRepo.findByName(input.category);
+    const category = await this.categoryRepo.findByName(input.category);
     if (!category || !category.active) {
       throw badRequest('Please select an active approved category.', 'VALIDATION_ERROR', [
         { field: 'category', message: 'Invalid or disabled category.' },
       ]);
     }
 
-    const preMod = this.listingRepo.getPreModerationEnabled();
+    const preMod = await this.listingRepo.getPreModerationEnabled();
     const targetStatus: ListingStatus = input.asDraft
       ? 'Draft'
       : preMod
@@ -331,42 +339,42 @@ export class ListingService {
             `Selling for ₹${input.priceInr} · Campus handover`
           : input.exchangeFor!.trim();
 
-    const updated = withTransaction(this.db, () => {
-      const next = this.listingRepo.update(listingId, {
-        title: input.title,
-        category: category.name,
-        type: input.type,
-        status: targetStatus,
-        priceInr: input.type === 'Sale' ? input.priceInr! : null,
-        exchangeFor,
-        condition: input.condition,
-        notes:
-          input.notes?.trim() ||
-          'Available for in-person inspection on campus before confirming.',
-        imageUrl: input.imageUrl || existing.imageUrl,
-        imageAlt: input.title,
-        handoverSpot: input.handoverSpot,
-        handoverGuidance: `Inspect item condition before confirming. Suggested spot: ${input.handoverSpot}.`,
-      })!;
+    const next = (await this.listingRepo.update(listingId, {
+      title: input.title,
+      category: category.name,
+      type: input.type,
+      status: targetStatus,
+      priceInr: input.type === 'Sale' ? input.priceInr! : null,
+      exchangeFor,
+      condition: input.condition,
+      notes:
+        input.notes?.trim() ||
+        'Available for in-person inspection on campus before confirming.',
+      imageUrl: input.imageUrl || existing.imageUrl,
+      imageAlt: input.title,
+      handoverSpot: input.handoverSpot,
+      handoverGuidance: `Inspect item condition before confirming. Suggested spot: ${input.handoverSpot}.`,
+    }))!;
 
-      this.auditRepo.append({
-        actorId: actor.id,
-        actorName: actor.name,
-        action: 'LISTING_UPDATED',
-        targetType: 'listing',
-        targetId: next.code,
-        previousState: existing.status,
-        newState: next.status,
-        reason: 'Updated listing details',
-      });
-      return next;
+    await this.auditRepo.append({
+      actorId: actor.id,
+      actorName: actor.name,
+      action: 'LISTING_UPDATED',
+      targetType: 'listing',
+      targetId: next.code,
+      previousState: existing.status,
+      newState: next.status,
+      reason: 'Updated listing details',
     });
 
-    return { ...updated, owner: toPublicOwnerProfile(actor) };
+    return { ...next, owner: toPublicOwnerProfile(actor) };
   }
 
-  publishDraft(actor: AccountProfile, listingId: string): ListingWithOwner {
-    const existing = this.listingRepo.findById(listingId);
+  async publishDraft(
+    actor: AccountProfile,
+    listingId: string
+  ): Promise<ListingWithOwner> {
+    const existing = await this.listingRepo.findById(listingId);
     if (!existing) throw notFound('Listing not found.');
     if (existing.ownerId !== actor.id) {
       throw forbidden('You can only publish your own listings.');
@@ -375,7 +383,7 @@ export class ListingService {
       throw conflict('Only Draft listings can be published from draft.', 'STATE_CONFLICT');
     }
 
-    const category = this.categoryRepo.findByName(existing.category);
+    const category = await this.categoryRepo.findByName(existing.category);
     if (!category || !category.active) {
       throw badRequest(
         'Cannot publish because the listing category is no longer active.',
@@ -383,30 +391,27 @@ export class ListingService {
       );
     }
 
-    const nextStatus: ListingStatus = this.listingRepo.getPreModerationEnabled()
+    const nextStatus: ListingStatus = (await this.listingRepo.getPreModerationEnabled())
       ? 'Pending Moderation'
       : 'Active';
 
-    const updated = withTransaction(this.db, () => {
-      const next = this.listingRepo.updateStatus(listingId, nextStatus)!;
-      this.auditRepo.append({
-        actorId: actor.id,
-        actorName: actor.name,
-        action: 'LISTING_PUBLISHED',
-        targetType: 'listing',
-        targetId: next.code,
-        previousState: 'Draft',
-        newState: nextStatus,
-        reason: 'Published draft listing',
-      });
-      return next;
+    const next = (await this.listingRepo.updateStatus(listingId, nextStatus))!;
+    await this.auditRepo.append({
+      actorId: actor.id,
+      actorName: actor.name,
+      action: 'LISTING_PUBLISHED',
+      targetType: 'listing',
+      targetId: next.code,
+      previousState: 'Draft',
+      newState: nextStatus,
+      reason: 'Published draft listing',
     });
 
-    return { ...updated, owner: toPublicOwnerProfile(actor) };
+    return { ...next, owner: toPublicOwnerProfile(actor) };
   }
 
-  remove(actor: AccountProfile, listingId: string): Listing {
-    const existing = this.listingRepo.findById(listingId);
+  async remove(actor: AccountProfile, listingId: string): Promise<Listing> {
+    const existing = await this.listingRepo.findById(listingId);
     if (!existing) throw notFound('Listing not found.');
     if (existing.ownerId !== actor.id) {
       throw forbidden('You can only remove your own listings.');
@@ -418,26 +423,23 @@ export class ListingService {
       throw conflict('Completed listings cannot be removed.', 'STATE_CONFLICT');
     }
 
-    const { removed, cancelledRequests } = withTransaction(this.db, () => {
-      const updated = this.listingRepo.updateStatus(listingId, 'Removed')!;
-      const cancelled = this.requestRepo.cancelOpenByListing(listingId);
-      this.auditRepo.append({
-        actorId: actor.id,
-        actorName: actor.name,
-        action: 'LISTING_REMOVED',
-        targetType: 'listing',
-        targetId: existing.code,
-        previousState: existing.status,
-        newState: 'Removed',
-        reason: 'Removed by listing owner',
-      });
-      return { removed: updated, cancelledRequests: cancelled };
+    const removed = (await this.listingRepo.updateStatus(listingId, 'Removed'))!;
+    const cancelledRequests = await this.requestRepo.cancelOpenByListing(listingId);
+
+    await this.auditRepo.append({
+      actorId: actor.id,
+      actorName: actor.name,
+      action: 'LISTING_REMOVED',
+      targetType: 'listing',
+      targetId: existing.code,
+      previousState: existing.status,
+      newState: 'Removed',
+      reason: 'Removed by listing owner',
     });
 
-    // Notify affected proposers safely outside transaction rollback (FR-NOTIF-03)
     for (const req of cancelledRequests) {
       try {
-        this.notificationRepo.create({
+        await this.notificationRepo.create({
           userId: req.proposerId,
           title: `Listing removed: ${existing.code}`,
           body: `The owner removed "${existing.title}", so your request was closed.`,

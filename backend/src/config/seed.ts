@@ -1,352 +1,596 @@
-import { DatabaseSync } from 'node:sqlite';
+import type { DbModels } from '../models/mongoose.js';
 import { hashPassword, sha256 } from '../utils/crypto.js';
 import { logger } from './logger.js';
 
-export function seedDatabase(db: DatabaseSync, demoPassword: string): void {
-  const existingUser = db.prepare('SELECT id FROM users LIMIT 1').get();
-  if (existingUser) {
+export async function seedDatabase(
+  models: DbModels,
+  demoPassword: string
+): Promise<void> {
+  const existing = await models.User.findOne({}).select('_id').lean();
+  if (existing) {
     return;
   }
 
   const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
   const demoHash = hashPassword(demoPassword);
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const insertCollege = db.prepare(
-      'INSERT INTO colleges (id, name, email_domain, active, created_at) VALUES (?, ?, ?, ?, ?)'
-    );
-    const colleges: Array<[string, string, string]> = [
-      ['col-nitt', 'NIT Trichy', 'nitt.edu'],
-      ['col-iitm', 'IIT Madras', 'iitm.ac.in'],
-      ['col-bits', 'BITS Pilani', 'pilani.bits-pilani.ac.in'],
-      ['col-nitk', 'NIT Surathkal', 'nitk.edu.in'],
-    ];
-    for (const [id, name, domain] of colleges) {
-      insertCollege.run(id, name, domain, 1, nowIso);
-    }
+  await models.College.insertMany([
+    { _id: 'col-nitt', name: 'NIT Trichy', emailDomain: 'nitt.edu', active: true, createdAt: nowIso },
+    { _id: 'col-iitm', name: 'IIT Madras', emailDomain: 'iitm.ac.in', active: true, createdAt: nowIso },
+    { _id: 'col-bits', name: 'BITS Pilani', emailDomain: 'pilani.bits-pilani.ac.in', active: true, createdAt: nowIso },
+    { _id: 'col-nitk', name: 'NIT Surathkal', emailDomain: 'nitk.edu.in', active: true, createdAt: nowIso },
+  ]);
 
-    const insertCategory = db.prepare(
-      'INSERT INTO categories (id, name, active, created_at) VALUES (?, ?, ?, ?)'
-    );
-    const categories: Array<[string, string]> = [
-      ['cat-elec', 'Electronics'],
-      ['cat-lab', 'Lab Gear'],
-      ['cat-notes', 'Notes'],
-      ['cat-books', 'Books'],
-      ['cat-hostel', 'Hostel Essentials'],
-      ['cat-stationery', 'Stationery'],
-      ['cat-sports', 'Sports Equipment'],
-    ];
-    for (const [id, name] of categories) {
-      insertCategory.run(id, name, 1, nowIso);
-    }
+  await models.Category.insertMany([
+    { _id: 'cat-elec', name: 'Electronics', active: true, createdAt: nowIso },
+    { _id: 'cat-lab', name: 'Lab Gear', active: true, createdAt: nowIso },
+    { _id: 'cat-notes', name: 'Notes', active: true, createdAt: nowIso },
+    { _id: 'cat-books', name: 'Books', active: true, createdAt: nowIso },
+    { _id: 'cat-hostel', name: 'Hostel Essentials', active: true, createdAt: nowIso },
+    { _id: 'cat-stationery', name: 'Stationery', active: true, createdAt: nowIso },
+    { _id: 'cat-sports', name: 'Sports Equipment', active: true, createdAt: nowIso },
+  ]);
 
-    db.prepare(
-      'INSERT INTO app_policies (key, value, updated_at) VALUES (?, ?, ?)'
-    ).run('pre_moderation_enabled', 'false', nowIso);
+  await models.AppPolicy.create({
+    _id: 'pre_moderation_enabled',
+    value: 'false',
+    updatedAt: nowIso,
+  });
 
-    const insertUser = db.prepare(`
-      INSERT INTO users (
-        id, name, email, password_hash, college, department, hostel, swaps_count,
-        role, verification_status, suspension_reason, avatar_url, initials,
-        show_department, show_hostel, allow_handover_contact, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+  await models.User.insertMany([
+    {
+      _id: 'user-aarav',
+      name: 'Aarav T.',
+      email: 'aarav.t@nitt.edu',
+      passwordHash: demoHash,
+      college: 'NIT Trichy',
+      department: 'B.Tech ECE',
+      hostel: 'Coral Hostel',
+      swapsCount: 3,
+      role: 'student',
+      verificationStatus: 'Verified',
+      suspensionReason: null,
+      avatarUrl: null,
+      initials: 'AT',
+      showDepartment: true,
+      showHostel: true,
+      allowHandoverContact: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'user-ananya',
+      name: 'Ananya R.',
+      email: 'ananya.r@nitt.edu',
+      passwordHash: demoHash,
+      college: 'NIT Trichy',
+      department: 'M.Tech VLSI',
+      hostel: 'Amber Hostel',
+      swapsCount: 4,
+      role: 'student',
+      verificationStatus: 'Verified',
+      suspensionReason: null,
+      avatarUrl:
+        'https://lh3.googleusercontent.com/aida/ALJJyrA6pbrDugRTAifJ1dSQhB3_C9U8bIYiBgSSm1hdUu25enycfYMpJ6g_J4aUFpli4IBsJ83vo1Nz3TPNLqXWyezxkWkS8wuzHvy3PH1VrHB3GHKVACbV7LgDF0H3WbR0KuowtJC2lLItw3nkGcr6oo8Z521SF7gDzs7_HH-in3JulKRXWhM3qOyZtsxwp43MlawF5TAqPmcXuftV4tfN_MfjzBJPFCm0FUDV_o24VooIECfztJRjZg',
+      initials: 'AR',
+      showDepartment: true,
+      showHostel: true,
+      allowHandoverContact: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'user-karthik',
+      name: 'Karthik V.',
+      email: 'karthik.v@nitt.edu',
+      passwordHash: demoHash,
+      college: 'NIT Trichy',
+      department: 'B.Tech ChemE',
+      hostel: 'Garnet Hostel',
+      swapsCount: 6,
+      role: 'student',
+      verificationStatus: 'Verified',
+      suspensionReason: null,
+      avatarUrl: null,
+      initials: 'KV',
+      showDepartment: true,
+      showHostel: true,
+      allowHandoverContact: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'user-meera',
+      name: 'Meera S.',
+      email: 'meera.s@nitt.edu',
+      passwordHash: demoHash,
+      college: 'NIT Trichy',
+      department: 'B.Tech ECE',
+      hostel: 'Opal Hostel',
+      swapsCount: 9,
+      role: 'student',
+      verificationStatus: 'Verified',
+      suspensionReason: null,
+      avatarUrl: null,
+      initials: 'MS',
+      showDepartment: true,
+      showHostel: true,
+      allowHandoverContact: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'user-rohan',
+      name: 'Rohan K.',
+      email: 'rohan.k@nitt.edu',
+      passwordHash: demoHash,
+      college: 'NIT Trichy',
+      department: 'B.Tech Mech',
+      hostel: 'Zircon Hostel',
+      swapsCount: 11,
+      role: 'student',
+      verificationStatus: 'Verified',
+      suspensionReason: null,
+      avatarUrl: null,
+      initials: 'RK',
+      showDepartment: true,
+      showHostel: true,
+      allowHandoverContact: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'user-siddharth',
+      name: 'Siddharth M.',
+      email: 'siddharth.m@nitt.edu',
+      passwordHash: demoHash,
+      college: 'NIT Trichy',
+      department: 'B.Tech Civil',
+      hostel: 'Agate Hostel',
+      swapsCount: 3,
+      role: 'student',
+      verificationStatus: 'Verified',
+      suspensionReason: null,
+      avatarUrl: null,
+      initials: 'SM',
+      showDepartment: true,
+      showHostel: true,
+      allowHandoverContact: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'user-divya',
+      name: 'Divya N.',
+      email: 'divya.n@nitt.edu',
+      passwordHash: demoHash,
+      college: 'NIT Trichy',
+      department: 'B.Tech CSE',
+      hostel: 'Opal Hostel',
+      swapsCount: 7,
+      role: 'student',
+      verificationStatus: 'Verified',
+      suspensionReason: null,
+      avatarUrl: null,
+      initials: 'DN',
+      showDepartment: true,
+      showHostel: true,
+      allowHandoverContact: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'user-vikram',
+      name: 'Vikram P.',
+      email: 'vikram.p@nitt.edu',
+      passwordHash: demoHash,
+      college: 'NIT Trichy',
+      department: 'B.Tech ICE',
+      hostel: 'Jade Hostel',
+      swapsCount: 0,
+      role: 'student',
+      verificationStatus: 'Pending',
+      suspensionReason: null,
+      avatarUrl: null,
+      initials: 'VP',
+      showDepartment: true,
+      showHostel: true,
+      allowHandoverContact: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'user-admin',
+      name: 'Campus Moderator',
+      email: 'moderation@reloop.nitt.edu',
+      passwordHash: demoHash,
+      college: 'NIT Trichy',
+      department: 'Student Affairs Ops',
+      hostel: 'Admin Block',
+      swapsCount: 0,
+      role: 'admin',
+      verificationStatus: 'Verified',
+      suspensionReason: null,
+      avatarUrl: null,
+      initials: 'CM',
+      showDepartment: true,
+      showHostel: false,
+      allowHandoverContact: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ]);
 
-    const users: Array<
-      [string, string, string, string, string, string, number, string, string, string | null, string, number, number, number]
-    > = [
-      ['user-aarav', 'Aarav T.', 'aarav.t@nitt.edu', 'NIT Trichy', 'B.Tech ECE', 'Coral Hostel', 3, 'student', 'Verified', null, 'AT', 1, 1, 1],
-      ['user-ananya', 'Ananya R.', 'ananya.r@nitt.edu', 'NIT Trichy', 'M.Tech VLSI', 'Amber Hostel', 4, 'student', 'Verified', 'https://lh3.googleusercontent.com/aida/ALJJyrA6pbrDugRTAifJ1dSQhB3_C9U8bIYiBgSSm1hdUu25enycfYMpJ6g_J4aUFpli4IBsJ83vo1Nz3TPNLqXWyezxkWkS8wuzHvy3PH1VrHB3GHKVACbV7LgDF0H3WbR0KuowtJC2lLItw3nkGcr6oo8Z521SF7gDzs7_HH-in3JulKRXWhM3qOyZtsxwp43MlawF5TAqPmcXuftV4tfN_MfjzBJPFCm0FUDV_o24VooIECfztJRjZg', 'AR', 1, 1, 1],
-      ['user-karthik', 'Karthik V.', 'karthik.v@nitt.edu', 'NIT Trichy', 'B.Tech ChemE', 'Garnet Hostel', 6, 'student', 'Verified', null, 'KV', 1, 1, 1],
-      ['user-meera', 'Meera S.', 'meera.s@nitt.edu', 'NIT Trichy', 'B.Tech ECE', 'Opal Hostel', 9, 'student', 'Verified', null, 'MS', 1, 1, 1],
-      ['user-rohan', 'Rohan K.', 'rohan.k@nitt.edu', 'NIT Trichy', 'B.Tech Mech', 'Zircon Hostel', 11, 'student', 'Verified', null, 'RK', 1, 1, 1],
-      ['user-siddharth', 'Siddharth M.', 'siddharth.m@nitt.edu', 'NIT Trichy', 'B.Tech Civil', 'Agate Hostel', 3, 'student', 'Verified', null, 'SM', 1, 1, 1],
-      ['user-divya', 'Divya N.', 'divya.n@nitt.edu', 'NIT Trichy', 'B.Tech CSE', 'Opal Hostel', 7, 'student', 'Verified', null, 'DN', 1, 1, 1],
-      ['user-vikram', 'Vikram P.', 'vikram.p@nitt.edu', 'NIT Trichy', 'B.Tech ICE', 'Jade Hostel', 0, 'student', 'Pending', null, 'VP', 1, 1, 0],
-      ['user-admin', 'Campus Moderator', 'moderation@reloop.nitt.edu', 'NIT Trichy', 'Student Affairs Ops', 'Admin Block', 0, 'admin', 'Verified', null, 'CM', 1, 0, 0],
-    ];
+  await models.VerificationToken.create({
+    _id: 'tok-seed-vikram',
+    userId: 'user-vikram',
+    purpose: 'verify_affiliation',
+    tokenHash: sha256('123456'),
+    expiresAt: new Date(nowMs + 7 * 24 * 3600 * 1000).toISOString(),
+    usedAt: null,
+    createdAt: nowIso,
+  });
 
-    for (const u of users) {
-      insertUser.run(
-        u[0], u[1], u[2], demoHash, u[3], u[4], u[5], u[6],
-        u[7], u[8], null, u[9], u[10], u[11], u[12], u[13], nowIso, nowIso
-      );
-    }
-
-    // Seed demo OTP "123456" for pending demo account user-vikram
-    db.prepare(
-      `INSERT INTO verification_tokens (id, user_id, purpose, token_hash, expires_at, used_at, created_at)
-       VALUES (?, ?, 'verify_affiliation', ?, ?, NULL, ?)`
-    ).run(
-      'tok-seed-vikram',
-      'user-vikram',
-      sha256('123456'),
-      new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
-      nowIso
-    );
-
-    const insertListing = db.prepare(`
-      INSERT INTO listings (
-        id, code, title, category, type, status, price_inr, exchange_for, condition,
-        campus_scope, notes, image_url, image_alt, owner_id, handover_spot,
-        handover_guidance, moderation_reason, created_at_ms, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    const nowMs = Date.now();
-    const listings: Array<
-      [string, string, string, string, string, string, number | null, string, string, string, string, string, string, string, string, string, number]
-    > = [
-      [
-        'rl-4082', '#RL-4082', 'Casio fx-991EX ClassWiz Scientific Calculator',
-        'Electronics', 'Exchange', 'Active', null,
-        'Cotton Lab Coat (Size M) or GATE ECE Printed Notes', 'Good · Clean',
-        'NIT Trichy Only',
+  await models.Listing.insertMany([
+    {
+      _id: 'rl-4082',
+      code: '#RL-4082',
+      title: 'Casio fx-991EX ClassWiz Scientific Calculator',
+      category: 'Electronics',
+      type: 'Exchange',
+      status: 'Active',
+      priceInr: null,
+      exchangeFor: 'Cotton Lab Coat (Size M) or GATE ECE Printed Notes',
+      condition: 'Good · Clean',
+      campusScope: 'NIT Trichy Only',
+      notes:
         'Used for two semesters in VLSI coursework. Solar + battery both work reliably, includes the original slide-on hard cover.',
+      imageUrl:
         'https://lh3.googleusercontent.com/aida/ALJJyrBN3gBvJggwg0MkIZ7vZEEK9z2QttYXvL-Cz9fxxp8YjqrsrWfzOz1B6oo9SrB0w5ZbSCRUg7j8He-2AvHZ6BXQpyTBTimrRB2QF8W-1i_Dyb-zMSY0UGcDJFHSKM1ntcBZyYSIBed7HiqePyoLiGIFhEN8cf9JtPqXAvbKjX-9Y0GNnaqc1-gKKEVXerH9iNkb6cqxpnqA8nAMviNJmBRUxnJkoyBMtct1HydlUC8yez4hN2xkXzcxcA',
-        'Casio fx-991EX Scientific Calculator on engineering notebook',
-        'user-ananya', 'Orion Central Library steps',
+      imageAlt: 'Casio fx-991EX Scientific Calculator on engineering notebook',
+      ownerId: 'user-ananya',
+      handoverSpot: 'Orion Central Library steps',
+      handoverGuidance:
         'Inspect item condition before confirming. Suggested spot: Orion Central Library steps.',
-        nowMs - 2 * 3600 * 1000,
-      ],
-      [
-        'rl-4089', '#RL-4089', '100% Cotton Chemistry & Engineering Lab Coat (Size M)',
-        'Lab Gear', 'Exchange', 'Active', null,
-        'Casio fx-991EX Calculator or Drafter Tube', 'Like New',
-        'NIT Trichy Only',
+      moderationReason: null,
+      createdAtMs: nowMs - 2 * 3600 * 1000,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'rl-4089',
+      code: '#RL-4089',
+      title: '100% Cotton Chemistry & Engineering Lab Coat (Size M)',
+      category: 'Lab Gear',
+      type: 'Exchange',
+      status: 'Active',
+      priceInr: null,
+      exchangeFor: 'Casio fx-991EX Calculator or Drafter Tube',
+      condition: 'Like New',
+      campusScope: 'NIT Trichy Only',
+      notes:
         'Freshly laundered heavy cotton lab coat worn for one semester in Engineering Chemistry lab. Zero chemical stains, all snap buttons intact.',
-        '/src/assets/images/item_lab_coat_1796286708571.jpg',
-        'Folded white cotton engineering laboratory coat on oak desk',
-        'user-karthik', 'LHC Main Foyer benches',
+      imageUrl: '/src/assets/images/item_lab_coat_1796286708571.jpg',
+      imageAlt: 'Folded white cotton engineering laboratory coat on oak desk',
+      ownerId: 'user-karthik',
+      handoverSpot: 'LHC Main Foyer benches',
+      handoverGuidance:
         'Try sizing over your shirt before confirming. Suggested spot: LHC Main Foyer benches.',
-        nowMs - 45 * 60 * 1000,
-      ],
-      [
-        'rl-4076', '#RL-4076', 'GATE ECE Printed & Tabbed Network Theory Notes',
-        'Notes', 'Sale', 'Active', 220,
-        'Complete spiral-bound 220-page booklet · Direct campus pickup', 'Good · Clean',
-        'NIT Trichy Only',
+      moderationReason: null,
+      createdAtMs: nowMs - 45 * 60 * 1000,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'rl-4076',
+      code: '#RL-4076',
+      title: 'GATE ECE Printed & Tabbed Network Theory Notes',
+      category: 'Notes',
+      type: 'Sale',
+      status: 'Active',
+      priceInr: 220,
+      exchangeFor: 'Complete spiral-bound 220-page booklet · Direct campus pickup',
+      condition: 'Good · Clean',
+      campusScope: 'NIT Trichy Only',
+      notes:
         'Complete spiral-bound Network Theory & Signals module with solved PYQs (2015–2025) and color-coded theorem tabs for quick revision.',
-        '/src/assets/images/item_gate_notes_1796286709402.jpg',
-        'Spiral-bound GATE ECE engineering study notes with pastel tabs',
-        'user-meera', 'Orion Central Library steps',
+      imageUrl: '/src/assets/images/item_gate_notes_1796286709402.jpg',
+      imageAlt: 'Spiral-bound GATE ECE engineering study notes with pastel tabs',
+      ownerId: 'user-meera',
+      handoverSpot: 'Orion Central Library steps',
+      handoverGuidance:
         'Flip through all chapters to check completeness. Payment arranged directly at handover.',
-        nowMs - 4 * 3600 * 1000,
-      ],
-      [
-        'rl-4064', '#RL-4064', 'Articulated Matte Charcoal LED Study Desk Lamp',
-        'Hostel Essentials', 'Donation', 'Active', null,
-        'Free donation for 1st/2nd year hostelites · No payment', 'Good · Clean',
-        'NIT Trichy Only',
+      moderationReason: null,
+      createdAtMs: nowMs - 4 * 3600 * 1000,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'rl-4064',
+      code: '#RL-4064',
+      title: 'Articulated Matte Charcoal LED Study Desk Lamp',
+      category: 'Hostel Essentials',
+      type: 'Donation',
+      status: 'Active',
+      priceInr: null,
+      exchangeFor: 'Free donation for 1st/2nd year hostelites · No payment',
+      condition: 'Good · Clean',
+      campusScope: 'NIT Trichy Only',
+      notes:
         'Warm 3000K flicker-free LED lamp with weighted base and 1.8m cord. Passing it on before final-year hostel clearance.',
-        '/src/assets/images/item_desk_lamp_1796286709061.jpg',
-        'Minimalist matte charcoal articulated LED study desk lamp',
-        'user-rohan', 'GJCH Cafeteria entrance',
+      imageUrl: '/src/assets/images/item_desk_lamp_1796286709061.jpg',
+      imageAlt: 'Minimalist matte charcoal articulated LED study desk lamp',
+      ownerId: 'user-rohan',
+      handoverSpot: 'GJCH Cafeteria entrance',
+      handoverGuidance:
         'Plug in at GJCH socket to verify brightness before taking. Suggested spot: GJCH Cafeteria entrance.',
-        nowMs - 24 * 3600 * 1000,
-      ],
-      [
-        'rl-4058', '#RL-4058', 'Heavy-Duty Bicycle U-Lock + 1.2m Steel Cable',
-        'Hostel Essentials', 'Sale', 'Active', 450,
-        'Includes 2 original keys & braided cable · Campus pickup', 'Good · Clean',
-        'NIT Trichy Only',
+      moderationReason: null,
+      createdAtMs: nowMs - 24 * 3600 * 1000,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'rl-4058',
+      code: '#RL-4058',
+      title: 'Heavy-Duty Bicycle U-Lock + 1.2m Steel Cable',
+      category: 'Hostel Essentials',
+      type: 'Sale',
+      status: 'Active',
+      priceInr: 450,
+      exchangeFor: 'Includes 2 original keys & braided cable · Campus pickup',
+      condition: 'Good · Clean',
+      campusScope: 'NIT Trichy Only',
+      notes:
         'Hardened steel shackle U-lock with two original keys and coated security cable. Essential for parking near Orion and Mega Mess.',
-        '/src/assets/images/item_bicycle_lock_1796286709816.jpg',
-        'Heavy-duty matte black bicycle U-lock with steel cable on stone steps',
-        'user-siddharth', 'Amber Hostel Gate',
+      imageUrl: '/src/assets/images/item_bicycle_lock_1796286709816.jpg',
+      imageAlt: 'Heavy-duty matte black bicycle U-lock with steel cable on stone steps',
+      ownerId: 'user-siddharth',
+      handoverSpot: 'Amber Hostel Gate',
+      handoverGuidance:
         'Test both spare keys on the shackle cylinder. Suggested spot: Amber Hostel Gate.',
-        nowMs - 48 * 3600 * 1000,
-      ],
-      [
-        'rl-4051', '#RL-4051', 'Introduction to Algorithms (CLRS 4th Ed. Hardcover)',
-        'Books', 'Sale', 'Active', 580,
-        'Clean MIT Press hardcover · Original MRP ₹1,350', 'Well Used',
-        'NIT Trichy Only',
+      moderationReason: null,
+      createdAtMs: nowMs - 48 * 3600 * 1000,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'rl-4051',
+      code: '#RL-4051',
+      title: 'Introduction to Algorithms (CLRS 4th Ed. Hardcover)',
+      category: 'Books',
+      type: 'Sale',
+      status: 'Active',
+      priceInr: 580,
+      exchangeFor: 'Clean MIT Press hardcover · Original MRP ₹1,350',
+      condition: 'Well Used',
+      campusScope: 'NIT Trichy Only',
+      notes:
         'Fourth edition MIT Press hardcover. Clean pages with zero ink markings, intact binding and ribbon bookmark.',
-        '/src/assets/images/item_textbook_clrs_1796286710970.jpg',
-        'Hardcover Introduction to Algorithms textbook on wooden desk',
-        'user-divya', 'Octagon Computer Center steps',
+      imageUrl: '/src/assets/images/item_textbook_clrs_1796286710970.jpg',
+      imageAlt: 'Hardcover Introduction to Algorithms textbook on wooden desk',
+      ownerId: 'user-divya',
+      handoverSpot: 'Octagon Computer Center steps',
+      handoverGuidance:
         'Inspect binding and pages at Octagon Computer Center steps during weekday lunch hours.',
-        nowMs - 72 * 3600 * 1000,
-      ],
-      [
-        'rl-4044', '#RL-4044', 'Breadboard + Jumper Wire Kit & Digital Multimeter Probes',
-        'Electronics', 'Exchange', 'Active', null,
-        'Engineering Drawing Mini-Drafter or Arduino Nano', 'Like New',
-        'NIT Trichy Only',
+      moderationReason: null,
+      createdAtMs: nowMs - 72 * 3600 * 1000,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'rl-4044',
+      code: '#RL-4044',
+      title: 'Breadboard + Jumper Wire Kit & Digital Multimeter Probes',
+      category: 'Electronics',
+      type: 'Exchange',
+      status: 'Active',
+      priceInr: null,
+      exchangeFor: 'Engineering Drawing Mini-Drafter or Arduino Nano',
+      condition: 'Like New',
+      campusScope: 'NIT Trichy Only',
+      notes:
         'Two 830-tie-point solderless breadboards, 65 male-to-male jumper wires, and unused silicone multimeter probe pair.',
-        'svg:breadboard',
-        'Breadboard and jumper wire kit schematic illustration',
-        'user-aarav', 'Orion Central Library steps',
+      imageUrl: 'svg:breadboard',
+      imageAlt: 'Breadboard and jumper wire kit schematic illustration',
+      ownerId: 'user-aarav',
+      handoverSpot: 'Orion Central Library steps',
+      handoverGuidance:
         'Inspect pin rows and probe continuity before swap. Suggested spot: Orion Central Library steps.',
-        nowMs - 96 * 3600 * 1000,
-      ],
-      // Historical completed listings backing seed completion records
-      [
-        'rl-4012', '#RL-4012', 'Signals & Systems Textbook (Oppenheim)',
-        'Books', 'Sale', 'Completed', 300,
-        'Campus handover', 'Good · Clean',
-        'NIT Trichy Only',
-        'Completed campus textbook transfer.',
-        '/src/assets/images/item_textbook_clrs_1796286710970.jpg',
-        'Signals & Systems Textbook',
-        'user-ananya', 'Orion Central Library steps',
-        'Handover completed.',
-        nowMs - 5 * 24 * 3600 * 1000,
-      ],
-      [
-        'rl-4019', '#RL-4019', 'Arduino Uno R3 Starter Kit',
-        'Electronics', 'Exchange', 'Completed', null,
-        'Digital Logic Lab Kit', 'Like New',
-        'NIT Trichy Only',
-        'Completed electronics kit swap.',
-        'svg:breadboard',
-        'Arduino Uno R3 Starter Kit',
-        'user-karthik', 'LHC Main Foyer benches',
-        'Handover completed.',
-        nowMs - 4 * 24 * 3600 * 1000,
-      ],
-      [
-        'rl-4025', '#RL-4025', 'Dorm Kettle & Extension Board',
-        'Hostel Essentials', 'Donation', 'Completed', null,
-        'Free donation · No payment required', 'Good · Clean',
-        'NIT Trichy Only',
-        'Completed donation handover.',
-        '/src/assets/images/item_desk_lamp_1796286709061.jpg',
-        'Dorm Kettle & Extension Board',
-        'user-rohan', 'Amber Hostel Gate',
-        'Handover completed.',
-        nowMs - 3 * 24 * 3600 * 1000,
-      ],
-    ];
+      moderationReason: null,
+      createdAtMs: nowMs - 96 * 3600 * 1000,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'rl-4012',
+      code: '#RL-4012',
+      title: 'Signals & Systems Textbook (Oppenheim)',
+      category: 'Books',
+      type: 'Sale',
+      status: 'Completed',
+      priceInr: 300,
+      exchangeFor: 'Campus handover',
+      condition: 'Good · Clean',
+      campusScope: 'NIT Trichy Only',
+      notes: 'Completed campus textbook transfer.',
+      imageUrl: '/src/assets/images/item_textbook_clrs_1796286710970.jpg',
+      imageAlt: 'Signals & Systems Textbook',
+      ownerId: 'user-ananya',
+      handoverSpot: 'Orion Central Library steps',
+      handoverGuidance: 'Handover completed.',
+      moderationReason: null,
+      createdAtMs: nowMs - 5 * 24 * 3600 * 1000,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'rl-4019',
+      code: '#RL-4019',
+      title: 'Arduino Uno R3 Starter Kit',
+      category: 'Electronics',
+      type: 'Exchange',
+      status: 'Completed',
+      priceInr: null,
+      exchangeFor: 'Digital Logic Lab Kit',
+      condition: 'Like New',
+      campusScope: 'NIT Trichy Only',
+      notes: 'Completed electronics kit swap.',
+      imageUrl: 'svg:breadboard',
+      imageAlt: 'Arduino Uno R3 Starter Kit',
+      ownerId: 'user-karthik',
+      handoverSpot: 'LHC Main Foyer benches',
+      handoverGuidance: 'Handover completed.',
+      moderationReason: null,
+      createdAtMs: nowMs - 4 * 24 * 3600 * 1000,
+      updatedAt: nowIso,
+    },
+    {
+      _id: 'rl-4025',
+      code: '#RL-4025',
+      title: 'Dorm Kettle & Extension Board',
+      category: 'Hostel Essentials',
+      type: 'Donation',
+      status: 'Completed',
+      priceInr: null,
+      exchangeFor: 'Free donation · No payment required',
+      condition: 'Good · Clean',
+      campusScope: 'NIT Trichy Only',
+      notes: 'Completed donation handover.',
+      imageUrl: '/src/assets/images/item_desk_lamp_1796286709061.jpg',
+      imageAlt: 'Dorm Kettle & Extension Board',
+      ownerId: 'user-rohan',
+      handoverSpot: 'Amber Hostel Gate',
+      handoverGuidance: 'Handover completed.',
+      moderationReason: null,
+      createdAtMs: nowMs - 3 * 24 * 3600 * 1000,
+      updatedAt: nowIso,
+    },
+  ]);
 
-    for (const l of listings) {
-      insertListing.run(
-        l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7], l[8],
-        l[9], l[10], l[11], l[12], l[13], l[14], l[15], null, l[16], nowIso
-      );
-    }
+  await models.SavedListing.create({
+    _id: 'user-aarav:rl-4089',
+    userId: 'user-aarav',
+    listingId: 'rl-4089',
+    createdAt: nowIso,
+  });
 
-    db.prepare(
-      'INSERT INTO saved_listings (user_id, listing_id, created_at) VALUES (?, ?, ?)'
-    ).run('user-aarav', 'rl-4089', nowIso);
-
-    db.prepare(`
-      INSERT INTO interaction_requests (
-        id, listing_id, listing_code, listing_title, listing_type, listing_image,
-        owner_id, proposer_id, offered_item, message, proposed_time, handover_spot,
-        status, owner_confirmed, proposer_confirmed, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      'req-101',
-      'rl-4044',
-      '#RL-4044',
-      'Breadboard + Jumper Wire Kit & Digital Multimeter Probes',
-      'Exchange',
-      'svg:breadboard',
-      'user-aarav',
-      'user-rohan',
-      'Omega Mini-Drafter with carrying case',
+  await models.InteractionRequest.create({
+    _id: 'req-101',
+    listingId: 'rl-4044',
+    listingCode: '#RL-4044',
+    listingTitle: 'Breadboard + Jumper Wire Kit & Digital Multimeter Probes',
+    listingType: 'Exchange',
+    listingImage: 'svg:breadboard',
+    ownerId: 'user-aarav',
+    proposerId: 'user-rohan',
+    offeredItem: 'Omega Mini-Drafter with carrying case',
+    message:
       'Hey Aarav, I finished ED lab last sem and have a clean mini-drafter ready to swap.',
-      'Today, 5:30 PM',
-      'Orion Central Library steps',
-      'Requested',
-      0,
-      0,
-      new Date(nowMs - 3600 * 1000).toISOString(),
-      nowIso
-    );
+    proposedTime: 'Today, 5:30 PM',
+    handoverSpot: 'Orion Central Library steps',
+    status: 'Requested',
+    ownerConfirmed: false,
+    proposerConfirmed: false,
+    createdAt: new Date(nowMs - 3600 * 1000).toISOString(),
+    updatedAt: nowIso,
+  });
 
-    const insertComp = db.prepare(`
-      INSERT INTO completion_records (
-        id, listing_id, listing_code, listing_type, category, owner_id, recipient_id,
-        excluded_from_kpis, completed_at, month_key
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    insertComp.run('comp-01', 'rl-4012', '#RL-4012', 'Sale', 'Books', 'user-ananya', 'user-aarav', 0, '2026-12-01T14:20:00Z', '2026-12');
-    insertComp.run('comp-02', 'rl-4019', '#RL-4019', 'Exchange', 'Electronics', 'user-karthik', 'user-meera', 0, '2026-12-02T11:05:00Z', '2026-12');
-    insertComp.run('comp-03', 'rl-4025', '#RL-4025', 'Donation', 'Hostel Essentials', 'user-rohan', 'user-siddharth', 0, '2026-12-02T17:45:00Z', '2026-12');
+  await models.CompletionRecord.insertMany([
+    {
+      _id: 'comp-01',
+      listingId: 'rl-4012',
+      listingCode: '#RL-4012',
+      listingType: 'Sale',
+      category: 'Books',
+      ownerId: 'user-ananya',
+      recipientId: 'user-aarav',
+      excludedFromKpis: false,
+      completedAt: '2026-12-01T14:20:00Z',
+      monthKey: '2026-12',
+    },
+    {
+      _id: 'comp-02',
+      listingId: 'rl-4019',
+      listingCode: '#RL-4019',
+      listingType: 'Exchange',
+      category: 'Electronics',
+      ownerId: 'user-karthik',
+      recipientId: 'user-meera',
+      excludedFromKpis: false,
+      completedAt: '2026-12-02T11:05:00Z',
+      monthKey: '2026-12',
+    },
+    {
+      _id: 'comp-03',
+      listingId: 'rl-4025',
+      listingCode: '#RL-4025',
+      listingType: 'Donation',
+      category: 'Hostel Essentials',
+      ownerId: 'user-rohan',
+      recipientId: 'user-siddharth',
+      excludedFromKpis: false,
+      completedAt: '2026-12-02T17:45:00Z',
+      monthKey: '2026-12',
+    },
+  ]);
 
-    const insertNotif = db.prepare(`
-      INSERT INTO notifications (id, user_id, title, body, listing_id, read, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-    insertNotif.run(
-      'notif-1',
-      'user-aarav',
-      'New exchange proposal on #RL-4044',
-      'Rohan K. offered an Omega Mini-Drafter with carrying case at Orion Central Library steps.',
-      'rl-4044',
-      0,
-      new Date(nowMs - 3600 * 1000).toISOString()
-    );
-    insertNotif.run(
-      'notif-2',
-      'user-aarav',
-      'Campus affiliation verified',
-      'Your NIT Trichy student profile is verified for Sale, Exchange, and Donation workflows.',
-      null,
-      1,
-      new Date(nowMs - 2 * 24 * 3600 * 1000).toISOString()
-    );
+  await models.Notification.insertMany([
+    {
+      _id: 'notif-1',
+      userId: 'user-aarav',
+      title: 'New exchange proposal on #RL-4044',
+      body: 'Rohan K. offered an Omega Mini-Drafter with carrying case at Orion Central Library steps.',
+      listingId: 'rl-4044',
+      read: false,
+      createdAt: new Date(nowMs - 3600 * 1000).toISOString(),
+    },
+    {
+      _id: 'notif-2',
+      userId: 'user-aarav',
+      title: 'Campus affiliation verified',
+      body: 'Your NIT Trichy student profile is verified for Sale, Exchange, and Donation workflows.',
+      listingId: null,
+      read: true,
+      createdAt: new Date(nowMs - 2 * 24 * 3600 * 1000).toISOString(),
+    },
+  ]);
 
-    db.prepare(`
-      INSERT INTO reports (
-        id, listing_id, listing_code, listing_title, reporter_id, reason, details,
-        status, resolution_note, resolved_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      'rep-201',
-      'rl-4058',
-      '#RL-4058',
-      'Heavy-Duty Bicycle U-Lock + 1.2m Steel Cable',
-      'user-meera',
-      'Duplicate listing check',
-      'Saw a similar U-lock listed last week; checking if still active.',
-      'Open',
-      null,
-      null,
-      new Date(nowMs - 3 * 3600 * 1000).toISOString(),
-      nowIso
-    );
+  await models.Report.create({
+    _id: 'rep-201',
+    listingId: 'rl-4058',
+    listingCode: '#RL-4058',
+    listingTitle: 'Heavy-Duty Bicycle U-Lock + 1.2m Steel Cable',
+    reporterId: 'user-meera',
+    reason: 'Duplicate listing check',
+    details: 'Saw a similar U-lock listed last week; checking if still active.',
+    status: 'Open',
+    resolutionNote: null,
+    resolvedBy: null,
+    createdAt: new Date(nowMs - 3 * 3600 * 1000).toISOString(),
+    updatedAt: nowIso,
+  });
 
-    const insertAudit = db.prepare(`
-      INSERT INTO audit_logs (
-        id, actor_id, actor_name, action, target_type, target_id,
-        previous_state, new_state, reason, timestamp
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    insertAudit.run(
-      'audit-1',
-      'user-admin',
-      'Campus Moderator',
-      'VERIFIED_STUDENT',
-      'user',
-      'user-aarav',
-      'Pending',
-      'Verified',
-      'Institutional @nitt.edu email verification confirmed',
-      '2026-12-01 09:30 IST'
-    );
-    insertAudit.run(
-      'audit-2',
-      'user-admin',
-      'Campus Moderator',
-      'POLICY_SET',
-      'policy',
-      'pre-moderation',
-      'Enabled',
-      'Post-Moderation',
-      'Pilot phase post-moderation enabled for verified NIT Trichy accounts',
-      '2026-12-01 09:45 IST'
-    );
+  await models.AuditLog.insertMany([
+    {
+      _id: 'audit-1',
+      actorId: 'user-admin',
+      actorName: 'Campus Moderator',
+      action: 'VERIFIED_STUDENT',
+      targetType: 'user',
+      targetId: 'user-aarav',
+      previousState: 'Pending',
+      newState: 'Verified',
+      reason: 'Institutional @nitt.edu email verification confirmed',
+      timestamp: '2026-12-01 09:30 IST',
+      createdAtMs: nowMs - 3 * 24 * 3600 * 1000,
+    },
+    {
+      _id: 'audit-2',
+      actorId: 'user-admin',
+      actorName: 'Campus Moderator',
+      action: 'POLICY_SET',
+      targetType: 'policy',
+      targetId: 'pre-moderation',
+      previousState: 'Enabled',
+      newState: 'Post-Moderation',
+      reason: 'Pilot phase post-moderation enabled for verified NIT Trichy accounts',
+      timestamp: '2026-12-01 09:45 IST',
+      createdAtMs: nowMs - 3 * 24 * 3600 * 1000 + 900000,
+    },
+  ]);
 
-    db.exec('COMMIT');
-    logger.info('Seeded ReLoop database with initial pilot data');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  logger.info('Seeded ReLoop MongoDB database with initial pilot data');
 }

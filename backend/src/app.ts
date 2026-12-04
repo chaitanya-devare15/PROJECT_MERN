@@ -1,15 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Express, type Request, type Response } from 'express';
-import { createDatabase, type DbClient } from './config/database.js';
+import type { Connection } from 'mongoose';
+import { createDatabase } from './config/database.js';
 import type { AppConfig } from './config/env.js';
 import { seedDatabase } from './config/seed.js';
-import { LogVerificationDeliveryAdapter } from './integrations/notificationDelivery.js';
 import { AdminController } from './controllers/admin.controller.js';
 import { AuthController } from './controllers/auth.controller.js';
 import { ListingController } from './controllers/listing.controller.js';
 import { RequestController } from './controllers/request.controller.js';
 import { UserController } from './controllers/user.controller.js';
+import { LogVerificationDeliveryAdapter } from './integrations/notificationDelivery.js';
 import { createAuthMiddlewares } from './middlewares/auth.middleware.js';
 import {
   createErrorMiddleware,
@@ -20,6 +21,7 @@ import {
   requestLoggerMiddleware,
   securityHeadersMiddleware,
 } from './middlewares/security.middleware.js';
+import type { DbModels } from './models/mongoose.js';
 import { AuditRepository } from './repositories/audit.repository.js';
 import { CategoryRepository } from './repositories/category.repository.js';
 import { CollegeRepository } from './repositories/college.repository.js';
@@ -48,38 +50,39 @@ import { ListingService } from './services/listing.service.js';
 import { ReportService } from './services/report.service.js';
 import { RequestService } from './services/request.service.js';
 import { UserService } from './services/user.service.js';
+import { asyncHandler } from './utils/asyncHandler.js';
 
 export interface AppInstance {
   app: Express;
-  db: DbClient;
-  close: () => void;
+  connection: Connection;
+  models: DbModels;
+  close: () => Promise<void>;
 }
 
-export function createApp(config: AppConfig): AppInstance {
-  const db = createDatabase(config.dbPath);
+export async function createApp(config: AppConfig): Promise<AppInstance> {
+  const { connection, models } = await createDatabase(config.mongoUri);
   if (config.seedDemoData) {
-    seedDatabase(db, config.demoPassword);
+    await seedDatabase(models, config.demoPassword);
   }
 
   fs.mkdirSync(config.uploadDir, { recursive: true });
 
   // Repositories
-  const userRepo = new UserRepository(db);
-  const tokenRepo = new TokenRepository(db);
-  const collegeRepo = new CollegeRepository(db);
-  const categoryRepo = new CategoryRepository(db);
-  const listingRepo = new ListingRepository(db);
-  const savedRepo = new SavedRepository(db);
-  const requestRepo = new RequestRepository(db);
-  const completionRepo = new CompletionRepository(db);
-  const notificationRepo = new NotificationRepository(db);
-  const reportRepo = new ReportRepository(db);
-  const auditRepo = new AuditRepository(db);
+  const userRepo = new UserRepository(models);
+  const tokenRepo = new TokenRepository(models);
+  const collegeRepo = new CollegeRepository(models);
+  const categoryRepo = new CategoryRepository(models);
+  const listingRepo = new ListingRepository(models);
+  const savedRepo = new SavedRepository(models);
+  const requestRepo = new RequestRepository(models);
+  const completionRepo = new CompletionRepository(models);
+  const notificationRepo = new NotificationRepository(models);
+  const reportRepo = new ReportRepository(models);
+  const auditRepo = new AuditRepository(models);
 
   // Services
   const deliveryAdapter = new LogVerificationDeliveryAdapter();
   const authService = new AuthService(
-    db,
     config,
     userRepo,
     tokenRepo,
@@ -90,7 +93,6 @@ export function createApp(config: AppConfig): AppInstance {
   );
   const userService = new UserService(userRepo);
   const listingService = new ListingService(
-    db,
     listingRepo,
     categoryRepo,
     userRepo,
@@ -101,7 +103,6 @@ export function createApp(config: AppConfig): AppInstance {
     auditRepo
   );
   const requestService = new RequestService(
-    db,
     requestRepo,
     listingRepo,
     completionRepo,
@@ -109,9 +110,8 @@ export function createApp(config: AppConfig): AppInstance {
     notificationRepo,
     auditRepo
   );
-  const reportService = new ReportService(db, reportRepo, listingRepo, auditRepo);
+  const reportService = new ReportService(reportRepo, listingRepo, auditRepo);
   const adminService = new AdminService(
-    db,
     userRepo,
     listingRepo,
     requestRepo,
@@ -144,15 +144,10 @@ export function createApp(config: AppConfig): AppInstance {
   app.use(corsMiddleware(config.corsOrigin));
   app.use(requestLoggerMiddleware());
 
-  // Upload route handles its own raw/json body limits before global json middleware
-  app.use(
-    '/api/v1/uploads',
-    createUploadRouter(config, requireVerifiedStudent)
-  );
+  app.use('/api/v1/uploads', createUploadRouter(config, requireVerifiedStudent));
 
   app.use(express.json({ limit: '512kb' }));
 
-  // Serve uploaded images safely
   app.use(
     '/uploads',
     (_req, res, next) => {
@@ -163,20 +158,24 @@ export function createApp(config: AppConfig): AppInstance {
     express.static(config.uploadDir, { fallthrough: false })
   );
 
-  // Health endpoint
-  app.get('/api/v1/health', (_req: Request, res: Response) => {
-    db.prepare('SELECT 1').get();
-    res.status(200).json({
-      success: true,
-      data: {
-        status: 'ok',
-        db: 'ok',
-        timestamp: new Date().toISOString(),
-      },
-    });
-  });
+  app.get(
+    '/api/v1/health',
+    asyncHandler(async (_req: Request, res: Response) => {
+      const dbOk = connection.readyState === 1;
+      if (dbOk && connection.db) {
+        await connection.db.admin().ping();
+      }
+      res.status(200).json({
+        success: true,
+        data: {
+          status: 'ok',
+          db: dbOk ? 'ok' : 'disconnected',
+          timestamp: new Date().toISOString(),
+        },
+      });
+    })
+  );
 
-  // API v1 Routes
   app.use(
     '/api/v1/auth',
     createAuthRouter(authController, requireAuth, requireNotSuspended, config.nodeEnv)
@@ -209,10 +208,8 @@ export function createApp(config: AppConfig): AppInstance {
   );
   app.use('/api/v1/admin', createAdminRouter(adminController, requireAdmin));
 
-  // Keep API 404s as JSON even when SPA static fallback is active
   app.use('/api', notFoundMiddleware);
 
-  // Optional static serving of built Vite SPA in production
   if (config.serveStatic) {
     const distDir = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distDir)) {
@@ -228,13 +225,10 @@ export function createApp(config: AppConfig): AppInstance {
 
   return {
     app,
-    db,
-    close: () => {
-      try {
-        db.close();
-      } catch {
-        // Ignore if already closed
-      }
+    connection,
+    models,
+    close: async () => {
+      await connection.close();
     },
   };
 }
